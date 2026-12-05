@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import shutil
@@ -40,6 +41,12 @@ def build_workspace(
         f"-DCMAKE_BUILD_TYPE={build_type}",
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
     ]
+
+    if shutil.which("ccache") is not None:
+        configure_cmd.extend([
+            "-DCMAKE_CXX_COMPILER_LAUNCHER=ccache",
+            "-DCMAKE_C_COMPILER_LAUNCHER=ccache",
+        ])                             
 
     result = subprocess.run(configure_cmd, cwd=workspace, check=False)
     if result.returncode != 0:

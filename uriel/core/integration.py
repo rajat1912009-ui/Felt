@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import fcntl
@@ -611,6 +612,19 @@ class IntegrationContext:
         safe_relative = self._relative(relative)
         return self.target.joinpath(*PurePosixPath(safe_relative).parts)
 
+    def _prune_empty_parents(self, path: Path) -> None:
+        """Remove empty parent directories left behind after unlinking a file."""
+        parent = path.parent
+        while parent != self.target and self.target in parent.parents:
+            if parent.is_symlink() or not parent.is_dir():
+                break
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+
+
     def _snapshot(self, relative: str) -> tuple[bool, bytes, int]:
         path = self._target_path(relative)
         if path.is_symlink():
@@ -884,6 +898,7 @@ class IntegrationContext:
                     )
                 else:
                     path.unlink(missing_ok=True)
+                    self._prune_empty_parents(path)
 
             atomic_write(self.ledger_path, ledger_after)
 
@@ -1054,6 +1069,7 @@ class IntegrationContext:
                 atomic_write(path, before_data, operation["before_mode"])
             else:
                 path.unlink(missing_ok=True)
+                self._prune_empty_parents(path)
 
         if journal["ledger_before_exists"]:
             assert ledger_before is not None

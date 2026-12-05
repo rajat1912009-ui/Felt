@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "uriel-shell"
+version = "0.1.0"
+description = "Caelestia extension and migration manager"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+uriel = "uriel.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["uriel*", "features*"]
+namespaces = true

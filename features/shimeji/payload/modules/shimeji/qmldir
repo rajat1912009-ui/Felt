@@ -1,0 +1,4 @@
+module qs.modules.shimeji
+singleton ShimejiConfig 1.0 ShimejiConfig.qml
+Shimeji 1.0 Shimeji.qml
+ShimejiSprite 1.0 ShimejiSprite.qml

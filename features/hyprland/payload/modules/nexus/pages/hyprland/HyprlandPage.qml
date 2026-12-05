@@ -23,18 +23,11 @@ PageBase {
         }
 
         NavRow {
+            last: true
             icon: "keyboard"
             text: qsTr("Keybinds")
-            subtext: qsTr("Inspect, create, edit, and remove Lua keybinds")
+            subtext: qsTr("Inspect, create, unlock, and manage Lua keybinds")
             onClicked: root.nState.openSubPage(2)
-        }
-
-        NavRow {
-            last: true
-            icon: "code"
-            text: qsTr("User configuration")
-            subtext: qsTr("Browse and edit files under ~/.config/hypr and ~/.config/caelestia")
-            onClicked: root.nState.openSubPage(3)
         }
     }
 }

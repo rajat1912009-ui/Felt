@@ -36,8 +36,8 @@ PageBase {
 
         StyledText {
             Layout.fillWidth: true
-            text: qsTr("Variables are grouped by the section comments in your Lua files. Expand only the areas you want to inspect. Caelestia overrides take priority over Hyprland defaults.")
-            color: Colours.palette.m3outline
+            text: qsTr("Variables from variables.lua and hypr-vars.lua are grouped by their section comments. Expand only the areas you want to inspect. Caelestia overrides take priority over Hyprland defaults.")
+            color: Colours.palette.m3onSurfaceVariant
             font: Tokens.font.label.small
             wrapMode: Text.WordWrap
         }
@@ -182,7 +182,7 @@ PageBase {
             Layout.fillWidth: true
             visible: HyprConfigManager.variableGroups.length === 0 && HyprConfigManager.loaded
             text: qsTr("No returned Lua-table variables were discovered.")
-            color: Colours.palette.m3outline
+            color: Colours.palette.m3onSurfaceVariant
             font: Tokens.font.label.small
         }
 

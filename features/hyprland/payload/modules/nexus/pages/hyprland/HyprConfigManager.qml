@@ -21,21 +21,28 @@ Singleton {
     readonly property string variablesPath: caelestiaRoot + "/hypr-vars.lua"
     readonly property string bindsPath: caelestiaRoot + "/hypr-binds.lua"
     readonly property string userPath: caelestiaRoot + "/hypr-user.lua"
+    readonly property string systemBindsPath: hyprRoot + "/hyprland/keybinds.lua"
 
-    // Public models consumed by the three Nexus subpages.
+    // The manager reads only the two variable layers and the two binding files
+    // used by this page. The system binding file is deliberately excluded from
+    // the recursive scan and opened only when its Nexus section is expanded.
     property var files: []
     property var variables: []
     property var variableGroups: []
-    property var keybinds: []
-    property var keybindGroups: []
+    property var customKeybinds: []
+    property var customKeybindGroups: []
+    property int customKeybindUnresolved: 0
+    property var systemKeybinds: []
+    property var systemKeybindGroups: []
+    property bool systemKeybindsRequested: false
+    property bool systemKeybindsLoaded: false
+    property string systemKeybindError: ""
+    property string systemFileContent: ""
+    property var systemReader: null
     property bool loaded: false
     property bool busy: false
     property string lastError: ""
     property string lastMessage: ""
-    // Exposed so the raw editor can advance its compare-and-save snapshot only
-    // after FileView confirms that its write completed successfully.
-    property string lastWrittenPath: ""
-    property string lastWrittenContent: ""
     property int skippedFiles: 0
     property int unreadableFiles: 0
 
@@ -61,39 +68,17 @@ Singleton {
     property string batchFailureMessage: ""
     property string rollbackWarning: ""
 
-    // Supported text suffixes. The scanner also rejects NUL-containing content
-    // after reading, because a filename suffix alone cannot prove text encoding.
-    readonly property var textSuffixes: [
-        ".lua", ".conf", ".json", ".toml", ".ini", ".yaml", ".yml", ".sh",
-        ".fish", ".txt", ".cfg", ".env", ".rules", ".xml", ".css", ".js",
-        ".py", ".service", ".desktop", ".properties"
-    ]
-
-    function _isSupportedTextFile(path) {
-        const lower = String(path).toLowerCase();
-        const name = lower.slice(lower.lastIndexOf("/") + 1);
-        // A few common extensionless dot/config files are useful in the editor.
-        if (["config", "makefile", ".env", ".profile", ".bashrc", ".zshrc"].includes(name))
-            return true;
-        return textSuffixes.some(suffix => lower.endsWith(suffix));
-    }
-
-    function _isInsideConfigRoots(path) {
-        // The trailing slash prevents sibling paths such as ~/.config/hypr-old
-        // from passing this lexical containment check. A separate `test -L`
-        // preflight rejects a symlink at the final path component before writes.
-        // Parent-directory symlinks are not canonicalised by this QML-only layer.
-        return path.startsWith(hyprRoot + "/") || path.startsWith(caelestiaRoot + "/");
+    // This is a focused configuration reader, not a general-purpose file
+    // browser. Keeping the allow-list narrow avoids parsing scheme modules,
+    // generated caches, and unrelated Lua files as user variables.
+    function _isRelevantFile(path) {
+        return path === variablesPath || path.endsWith("/variables.lua")
+            || path === bindsPath || path === userPath;
     }
 
     function _collectEntries(model, rootPath, label, output) {
-        // FileSystemModel.entries is a flat list when recursive=true. Directories
-        // are filtered by FileSystemModel.Files; size protects FileView from
-        // accidentally loading large logs, caches, or binary blobs.
-        const entries = model.entries;
-        for (const entry of entries) {
-            if (!entry || entry.isDir || !_isSupportedTextFile(entry.path))
-                continue;
+        for (const entry of model.entries) {
+            if (!entry || entry.isDir || !_isRelevantFile(entry.path)) continue;
             if (entry.size > 524288) {
                 skippedFiles++;
                 continue;
@@ -103,7 +88,7 @@ Singleton {
                 relativePath: label + "/" + entry.relativePath,
                 root: label,
                 size: entry.size,
-                isLua: entry.path.toLowerCase().endsWith(".lua")
+                isLua: true
             });
         }
     }
@@ -126,12 +111,21 @@ Singleton {
         for (const reader of readerObjects)
             if (reader) reader.destroy();
         readerObjects = [];
+        if (systemReader) {
+            systemReader.destroy();
+            systemReader = null;
+        }
+        systemKeybindsLoaded = false;
+        systemKeybindError = "";
 
         files = [];
         variables = [];
         variableGroups = [];
-        keybinds = [];
-        keybindGroups = [];
+        customKeybinds = [];
+        customKeybindGroups = [];
+        customKeybindUnresolved = 0;
+        systemKeybinds = [];
+        systemKeybindGroups = [];
         loaded = false;
         skippedFiles = 0;
         unreadableFiles = 0;
@@ -208,12 +202,78 @@ Singleton {
         if (generation !== scanGeneration) return;
         scanResults.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
         files = scanResults.slice();
-        const luaFiles = files.filter(file => file.isLua);
-        variables = Lua.scanVariables(luaFiles);
+        variables = Lua.scanVariables(files);
         variableGroups = Lua.groupVariables(variables);
-        keybinds = Lua.parseKeybinds(luaFiles, variables);
-        keybindGroups = Lua.groupKeybinds(keybinds);
+        const customFile = files.find(file => file.path === bindsPath) || {
+            path: bindsPath, relativePath: "caelestia/hypr-binds.lua", content: ""
+        };
+        const parsed = Lua.parseKeybinds(customFile, variables, "custom");
+        customKeybinds = parsed.items;
+        customKeybindGroups = Lua.groupKeybinds(customKeybinds);
+        customKeybindUnresolved = parsed.unresolved;
         loaded = true;
+        if (systemKeybindsRequested) _createSystemReader();
+    }
+
+    function loadSystemKeybinds() {
+        if (systemKeybindsRequested && (systemKeybindsLoaded || systemReader)) return;
+        systemKeybindsRequested = true;
+        if (loaded) _createSystemReader();
+    }
+
+    function unloadSystemKeybinds() {
+        // Collapsing the system section releases its FileView and parsed model.
+        // A later expansion performs a fresh read instead of retaining a hidden watcher.
+        if (systemReader) systemReader.destroy();
+        systemReader = null;
+        systemKeybindsRequested = false;
+        systemKeybindsLoaded = false;
+        systemKeybinds = [];
+        systemKeybindGroups = [];
+        systemFileContent = "";
+        systemKeybindError = "";
+    }
+
+    function _createSystemReader() {
+        if (systemReader || systemKeybindsLoaded) return;
+        systemReader = systemReaderComponent.createObject(root);
+        if (!systemReader) {
+            systemKeybindsLoaded = true;
+            systemKeybindError = "Could not create the lazy Hyprland keybind reader.";
+        }
+    }
+
+    function _systemReaderLoaded(reader, content) {
+        if (reader !== systemReader) return;
+        systemFileContent = content;
+        const customFile = _fileForPath(bindsPath);
+        const parsed = Lua.parseKeybinds({
+            path: systemBindsPath,
+            relativePath: "hypr/hyprland/keybinds.lua",
+            content: content
+        }, variables, "system", customFile ? [customFile] : []);
+        systemKeybinds = parsed.items;
+        systemKeybindGroups = Lua.groupKeybinds(systemKeybinds);
+        systemKeybindError = parsed.unresolved > 0
+            ? parsed.unresolved + " binding call(s) use dynamic expressions that the static reader cannot resolve."
+            : "";
+        systemKeybindsLoaded = true;
+    }
+
+    function _systemReaderFailed(reader, error) {
+        if (reader !== systemReader) return;
+        systemKeybinds = [];
+        systemKeybindGroups = [];
+        systemKeybindsLoaded = true;
+        systemKeybindError = "Could not read " + systemBindsPath + ". Check that the file exists and is readable.";
+    }
+
+    function _systemFileChanged(reader) {
+        if (reader !== systemReader) return;
+        systemKeybindsLoaded = false;
+        Qt.callLater(() => {
+            if (reader === systemReader) reader.reload();
+        });
     }
 
     function _fileForPath(path) {
@@ -378,10 +438,6 @@ Singleton {
         if (success) {
             lastError = "";
             lastMessage = message;
-            if (finishedOperations.length === 1) {
-                lastWrittenPath = finishedOperations[0].path;
-                lastWrittenContent = finishedOperations[0].content;
-            }
         } else {
             lastMessage = "";
             lastError = failure + rollbackWarning;
@@ -451,7 +507,8 @@ Singleton {
         if (!base) base = "custom-keybind";
         let id = base;
         let suffix = 2;
-        while (keybinds.some(item => item.id === id)) id = base + "-" + suffix++;
+        const known = customKeybinds.concat(systemKeybinds);
+        while (known.some(item => item.id === id)) id = base + "-" + suffix++;
         return id;
     }
 
@@ -470,7 +527,8 @@ Singleton {
 
         const targetId = id || _makeId(name);
         const normalKey = _normaliseKey(key);
-        const conflict = keybinds.find(item => _normaliseKey(item.key) === normalKey && item.id !== targetId);
+        const allKnownBinds = customKeybinds.concat(systemKeybinds);
+        const conflict = allKnownBinds.find(item => _normaliseKey(item.key) === normalKey && item.id !== targetId);
         if (conflict) {
             lastError = "That shortcut is already used by “" + conflict.name + "” in " + conflict.source + ".";
             return false;
@@ -542,24 +600,43 @@ Singleton {
         }], "Keybind deleted. Reload Hyprland to apply it.");
     }
 
-    function saveFile(path, content, expectedContent) {
-        const existing = _fileForPath(path);
-        if (!existing || !_isSupportedTextFile(path) || !_isInsideConfigRoots(path)) {
-            lastError = "This file is outside the scanned configuration roots or is not a supported text file.";
+    function updateDiscoveredKeybind(item, nextKey) {
+        nextKey = String(nextKey).trim();
+        if (!item || !nextKey) {
+            lastError = "A shortcut is required.";
             return false;
         }
-        if (String(content).indexOf("\u0000") >= 0) {
-            lastError = "Binary-looking content cannot be saved through the text editor.";
+        if (!item.sourceEditable || item.loopGenerated) {
+            lastError = "This binding is generated or dynamic and cannot be edited safely as one source entry.";
+            return false;
+        }
+        const duplicate = customKeybinds.concat(systemKeybinds).find(other =>
+            other.id !== item.id && _normaliseKey(other.key) === _normaliseKey(nextKey));
+        if (duplicate) {
+            lastError = "That shortcut is already used by “" + duplicate.name + "” in " + duplicate.source + ".";
+            return false;
+        }
+        const editPath = item.editFilePath || item.filePath;
+        const sourceContent = editPath === systemBindsPath
+            ? systemFileContent
+            : (_fileForPath(editPath)?.content ?? null);
+        if (sourceContent === null) {
+            lastError = "The source file is no longer available. Refresh and try again.";
+            return false;
+        }
+        const changed = Lua.replaceKeyExpression(sourceContent, item, nextKey);
+        if (!changed.ok) {
+            lastError = changed.error;
             return false;
         }
         return _enqueueWriteBatch([{
-            path: path,
-            content: String(content),
+            path: editPath,
+            content: changed.content,
             expectedExists: true,
-            expectedContent: expectedContent === undefined ? existing.content : String(expectedContent),
+            expectedContent: sourceContent,
             rollbackExists: true,
-            rollbackContent: existing.content
-        }], "Configuration file saved.");
+            rollbackContent: sourceContent
+        }], "Shortcut updated. Reload Hyprland to apply it.");
     }
 
     function reloadHyprland() {
@@ -592,6 +669,21 @@ Singleton {
         }
     }
 
+    // Created only after the user expands the System keybinds section. This
+    // avoids reading/parsing the large upstream keybind file during page startup.
+    Component {
+        id: systemReaderComponent
+        FileView {
+            property var owner: root
+            path: root.systemBindsPath
+            printErrors: false
+            watchChanges: true
+            onLoaded: owner._systemReaderLoaded(this, text())
+            onLoadFailed: error => owner._systemReaderFailed(this, error)
+            onFileChanged: owner._systemFileChanged(this)
+        }
+    }
+
     // A single writer serialises writes. It compares the freshly loaded bytes
     // with the scan snapshot before saving, preventing silent external clobbers.
     FileView {
@@ -619,8 +711,9 @@ Singleton {
         }
     }
 
-    // Recursive models enumerate both roots. Hidden files are included because
-    // dotfiles such as .env can be meaningful configuration.
+    // Recursive enumeration is retained for nested variables.lua files, but
+    // _collectEntries admits only variables.lua and the two Caelestia support
+    // files. The system keybind file is intentionally not part of this scan.
     FileSystemModel {
         id: hyprFiles
         path: root.hyprRoot

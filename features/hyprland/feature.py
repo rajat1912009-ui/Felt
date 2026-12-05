@@ -17,14 +17,13 @@ PAYLOAD_FILES = (
     "modules/nexus/pages/hyprland/HyprlandPage.qml",
     "modules/nexus/pages/hyprland/HyprVariablesPage.qml",
     "modules/nexus/pages/hyprland/HyprKeybindsPage.qml",
-    "modules/nexus/pages/hyprland/UserConfigPage.qml",
     "modules/nexus/pages/hyprland/qmldir",
 )
 
 PLUGIN_META = {
     "name": "Hyprland Configuration Manager",
-    "version": "0.4.0",
-    "description": "Adds grouped, collapsible Hyprland variables and keybinds plus a guarded user configuration editor to Nexus.",
+    "version": "0.5.0",
+    "description": "Adds grouped Hyprland variables and lazy, source-aware keybind management to Nexus.",
     "requires_build": False,
     # Runtime config files are read/edited only when the user opens Nexus. The
     # installer must never touch ~/.config/hypr or ~/.config/caelestia.
@@ -46,13 +45,14 @@ PAGE_REGISTRY_BLOCK = '''        {
         },
 '''
 
-# Import the page module after the existing taskbar page import. The module's
-# qmldir declares the singleton reader/manager and the four StackPage components.
+# Import the page module after the existing taskbar page import. Its qmldir
+# declares one singleton manager and the three page components in this stack.
 PAGE_COMPONENT_IMPORT_ANCHOR = "import qs.modules.nexus.pages.panels.taskbar\n"
 PAGE_COMPONENT_IMPORT = "import qs.modules.nexus.pages.hyprland\n"
 
-# The Hyprland stack is inserted before Services, matching Midnight's Shell
-# category order without replacing or rewriting any upstream registry content.
+# The Hyprland stack is inserted before Services without replacing or
+# rewriting any upstream registry content. It intentionally contains only the
+# landing page, variables page, and keybinds page.
 PAGE_COMPONENT_STACK_ANCHOR = "        Component {\n            // Services\n            StackPage {\n"
 PAGE_COMPONENT_BLOCK = '''        Component {
             // Hyprland
@@ -60,7 +60,6 @@ PAGE_COMPONENT_BLOCK = '''        Component {
                 Component { HyprlandPage {} }
                 Component { HyprVariablesPage {} }
                 Component { HyprKeybindsPage {} }
-                Component { UserConfigPage {} }
             }
         },
 '''

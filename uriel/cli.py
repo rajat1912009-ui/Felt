@@ -223,6 +223,24 @@ def cmd_start(args: argparse.Namespace) -> int:
     proc = subprocess.run(cmd, cwd=str(ws_dir), env=env)
     return proc.returncode
 
+def cmd_stop(args: argparse.Namespace) -> int:
+    import subprocess
+
+    if args.all:
+        res = subprocess.run(["pkill", "-x", "qs"])
+        print("Stopped all Quickshell instances." if res.returncode == 0 else "No running Quickshell instances found.")
+        return 0
+
+    paths = workspace_paths(args.workspace)
+    target = str(paths["workspace"] / "shell.qml")
+    res = subprocess.run(["pkill", "-f", target])
+    if res.returncode == 0:
+        print(f"Stopped workspace '{args.workspace}'.")
+    else:
+        print(f"Workspace '{args.workspace}' is not running.")
+    return 0
+
+
 def cmd_upstream_verify(args: argparse.Namespace) -> int:
     _, paths = _resolve_workspace_target(args.workspace, upstream_dir=args.upstream_dir)
     manifest = verify_existing_source(paths["upstream"], paths["upstream_manifest"])
@@ -397,6 +415,21 @@ def _register_start_cmd(sub: Any) -> None:
     p.set_defaults(handler=cmd_start)
 
 
+def _register_stop_cmd(sub: argparse._SubParsersAction) -> None:
+    p_stop = sub.add_parser("stop", help="Stop a running Uriel workspace")
+    p_stop.add_argument(
+        "workspace",
+        nargs="?",
+        default="default",
+        help="Workspace name or path (default: default)",
+    )
+    p_stop.add_argument(
+        "--all",
+        action="store_true",
+        help="Stop all running Quickshell instances",
+    )
+    p_stop.set_defaults(handler=cmd_stop)
+
 def _register_upstream_cmd(sub: Any) -> None:
     p_up = sub.add_parser("upstream", help="Manage pristine Caelestia upstream")
     up_sub = p_up.add_subparsers(dest="upstream_command", required=True)
@@ -456,6 +489,7 @@ def build_parser() -> argparse.ArgumentParser:
     _register_install_cmd(sub)
     _register_workspace_cmd(sub)
     _register_start_cmd(sub)
+    _register_stop_cmd(sub)
     _register_upstream_cmd(sub)
     _register_plugin_cmd(sub)
     _register_misc_cmds(sub)

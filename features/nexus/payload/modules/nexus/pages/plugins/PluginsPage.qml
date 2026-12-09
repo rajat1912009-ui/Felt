@@ -44,47 +44,6 @@ PageBase {
         root.loading = false;
     }
 
-    Process {
-        id: pluginReader
-        command: ["uriel", "plugin", "list", "-w", "default"]
-        stdout: StdioCollector {
-            onStreamFinished: root.parsePluginList(text)
-        }
-        stderr: StdioCollector {
-            onStreamFinished: {
-                if (text.trim().length > 0)
-                    root.errorText = text.trim();
-            }
-        }
-        onExited: code => {
-            root.loading = false;
-            if (code !== 0 && root.errorText.length === 0)
-                root.errorText = Tr.tr("Uriel could not read the plugin list.");
-        }
-    }
-
-    Process {
-        id: pluginAction
-        onExited: code => {
-            if (code !== 0)
-                root.errorText = Tr.tr("The plugin operation failed. Check the Uriel terminal output.");
-            refreshTimer.restart();
-        }
-    }
-
-    Timer {
-        id: refreshTimer
-        interval: 350
-        onTriggered: root.refresh()
-    }
-
-    Timer {
-        interval: 15000
-        repeat: true
-        running: root.visible
-        onTriggered: root.refresh()
-    }
-
     Component.onCompleted: root.refresh()
 
     ColumnLayout {
@@ -92,6 +51,47 @@ PageBase {
         anchors.top: parent.top
         width: root.cappedWidth
         spacing: Tokens.spacing.extraSmall / 2
+
+        Process {
+            id: pluginReader
+            command: ["uriel", "plugin", "list", "-w", "default"]
+            stdout: StdioCollector {
+                onStreamFinished: root.parsePluginList(text)
+            }
+            stderr: StdioCollector {
+                onStreamFinished: {
+                    if (text.trim().length > 0)
+                        root.errorText = text.trim();
+                }
+            }
+            onExited: code => {
+                root.loading = false;
+                if (code !== 0 && root.errorText.length === 0)
+                    root.errorText = Tr.tr("Uriel could not read the plugin list.");
+            }
+        }
+
+        Process {
+            id: pluginAction
+            onExited: code => {
+                if (code !== 0)
+                    root.errorText = Tr.tr("The plugin operation failed. Check the Uriel terminal output.");
+                refreshTimer.restart();
+            }
+        }
+
+        Timer {
+            id: refreshTimer
+            interval: 350
+            onTriggered: root.refresh()
+        }
+
+        Timer {
+            interval: 15000
+            repeat: true
+            running: root.visible
+            onTriggered: root.refresh()
+        }
 
         SectionHeader {
             first: true

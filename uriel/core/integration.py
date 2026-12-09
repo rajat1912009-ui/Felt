@@ -161,7 +161,9 @@ class IntegrationContext:
         block = newline.join((start, clean_body, end)) + newline
 
         if position == "after":
-            if text[anchor_end:].startswith("\r\n"):
+            if text[:anchor_end].endswith(("\n", "\r")):
+                insertion_point = anchor_end
+            elif text[anchor_end:].startswith("\r\n"):
                 insertion_point = anchor_end + 2
             elif text[anchor_end:].startswith("\n"):
                 insertion_point = anchor_end + 1

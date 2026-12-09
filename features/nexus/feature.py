@@ -27,7 +27,7 @@ UPSTREAM_FILES = (
 
 ANCHORS = {
     "shell-import": ("shell.qml", "import qs.services\n"),
-    "shell-init": ("shell.qml", "        if (GlobalConfig.utilities.vpn.enabled)\n            VPN;\n"),
+    "shell-init": ("shell.qml", "        if (GlobalConfig.utilities.vpn.enabled)\n            VPN;"),
     "nexus-screen": ("modules/nexus/Nexus.qml", "        onClose: root.close()\n"),
     "state-screen": ("modules/nexus/NexusState.qml", "    property bool searchOpen\n"),
     "nav-selector": ("modules/nexus/NavPane.qml", "    NavLocations {\n"),

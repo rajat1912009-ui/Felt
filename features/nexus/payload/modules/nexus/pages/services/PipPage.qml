@@ -3,10 +3,13 @@ import QtQuick.Layouts
 import qs.components.controls
 import qs.modules.nexus.common
 import qs.services
+import Caelestia.Config 
+import qs.modules.nexus.pip 
 
 PageBase {
     id: root
     title: qsTr("Picture in Picture")
+    isSubPage: true
 
     readonly property list<MenuItem> positionItems: [
         MenuItem { text: qsTr("Top left") },

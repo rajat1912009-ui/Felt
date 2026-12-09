@@ -1,0 +1,3 @@
+module qs.modules.nexus.pip
+singleton NexusConfig 1.0 NexusConfig.qml
+singleton PipManager 1.0 PipManager.qml

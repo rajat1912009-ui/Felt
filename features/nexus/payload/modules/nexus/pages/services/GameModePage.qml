@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import qs.components.controls
 import qs.modules.nexus.common
+import Caelestia.Config
 
 PageBase {
     id: root

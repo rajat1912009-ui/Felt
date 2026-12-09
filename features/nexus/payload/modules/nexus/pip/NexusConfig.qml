@@ -1,5 +1,5 @@
 pragma Singleton
-
+import Caelestia
 import QtQuick
 import Quickshell
 import Quickshell.Io

@@ -26,7 +26,8 @@ UPSTREAM_FILES = (
 )
 
 ANCHORS = {
-    "shell-init": ("shell.qml", "        if (GlobalConfig.utilities.vpn.enabled)\n            VPN();\n"),
+    "shell-import": ("shell.qml", "import qs.services\n"),
+    "shell-init": ("shell.qml", "        if (GlobalConfig.utilities.vpn.enabled)\n            VPN;\n"),
     "nexus-screen": ("modules/nexus/Nexus.qml", "        onClose: root.close()\n"),
     "state-screen": ("modules/nexus/NexusState.qml", "    property bool searchOpen\n"),
     "nav-selector": ("modules/nexus/NavPane.qml", "    NavLocations {\n"),
@@ -133,11 +134,16 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
         key="nexus.plugins-placeholder-loader",
         anchor=ANCHORS["placeholder-body"][1],
         body=(
-            "        id: root\n"
+            "        id: placeholderRoot\n"
+            '        readonly property bool isPluginsPage: (PageRegistry.pages[placeholderRoot.nState?.currentPageIdx ?? -1]?.icon ?? "") === "extension"\n'
             "        Loader {\n"
             "            anchors.fill: parent\n"
-            "            active: root.nState.currentPageIdx === 5\n"
-            "            sourceComponent: Component { PluginPage {} }\n"
+            "            active: placeholderRoot.isPluginsPage\n"
+            "            sourceComponent: Component {\n"
+            "                PluginsPage {\n"
+            "                    nState: placeholderRoot.nState\n"
+            "                }\n"
+            "            }\n"
             "        }\n"
         ),
         position="after",
@@ -146,7 +152,7 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
         "modules/nexus/PageCompRegistry.qml",
         key="nexus.plugins-placeholder-visibility",
         anchor=ANCHORS["placeholder-content"][1],
-        body="            visible: root.nState.currentPageIdx !== 5\n",
+        body="            visible: !placeholderRoot.isPluginsPage\n",
         position="after",
     )
 
@@ -187,6 +193,13 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
             "        }\n\n"
         ),
         position="before",
+    )
+    ctx.add_block(
+        "shell.qml",
+        key="nexus.pip-import",
+        anchor=ANCHORS["shell-import"][1],
+        body="import qs.modules.nexus.pip\n",
+        position="after",
     )
     ctx.add_block(
         "shell.qml",

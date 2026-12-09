@@ -13,7 +13,6 @@ PageBase {
         const options = Object.assign({}, root.targetConfig.utilities.gameMode.options);
         options[key] = value;
         root.targetConfig.utilities.gameMode.options = options;
-        root.targetConfig.save();
     }
 
     ColumnLayout {

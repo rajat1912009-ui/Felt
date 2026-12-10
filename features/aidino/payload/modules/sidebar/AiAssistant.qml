@@ -13,6 +13,8 @@ import qs.services
 import qs.utils
 import Quickshell
 import Quickshell.Io
+import M3Shapes
+import Caelestia.Blobs
 
 Item {
     id: root

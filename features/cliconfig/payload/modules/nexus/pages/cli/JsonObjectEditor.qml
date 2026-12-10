@@ -22,29 +22,35 @@ ColumnLayout {
     }
 
     function replaceValue(key: string, nextValue: var): void {
-        const nextObject = Object.assign({}, root.value);
-        nextObject[key] = nextValue;
-        valueEdited(nextObject);
+        const updatedObject = Object.assign(Object.create(null), root.value);
+        updatedObject[key] = nextValue;
+        valueEdited(updatedObject);
     }
 
     function removeKey(key: string): void {
-        const nextObject = Object.assign({}, root.value);
-        delete nextObject[key];
-        valueEdited(nextObject);
+        const updatedObject = Object.assign(Object.create(null), root.value);
+        delete updatedObject[key];
+        valueEdited(updatedObject);
     }
 
-    function renameKey(oldKey: string, newKey: string): void {
+    function renameKey(oldKey: string, newKey: string): bool {
         const cleanKey = newKey.trim();
 
-        if (!cleanKey || cleanKey === oldKey || Object.prototype.hasOwnProperty.call(root.value, cleanKey))
-            return;
+        if (!cleanKey || cleanKey === oldKey)
+            return false;
 
-        const nextObject = {};
+        if (Object.prototype.hasOwnProperty.call(root.value, cleanKey))
+            return false;
+
+        const updatedObject = Object.create(null);
+
         for (const existingKey of Object.keys(root.value)) {
-            nextObject[existingKey === oldKey ? cleanKey : existingKey] = root.value[existingKey];
+            const targetKey = existingKey === oldKey ? cleanKey : existingKey;
+            updatedObject[targetKey] = root.value[existingKey];
         }
 
-        valueEdited(nextObject);
+        valueEdited(updatedObject);
+        return true;
     }
 
     function addKey(): void {
@@ -53,9 +59,10 @@ ColumnLayout {
         if (!cleanKey || Object.prototype.hasOwnProperty.call(root.value, cleanKey))
             return;
 
-        const nextObject = Object.assign({}, root.value);
-        nextObject[cleanKey] = root.createDefaultValue(newValueType.currentText);
-        valueEdited(nextObject);
+        const updatedObject = Object.assign(Object.create(null), root.value);
+        updatedObject[cleanKey] = root.createDefaultValue(newValueType.currentText);
+
+        valueEdited(updatedObject);
         newKeyField.text = "";
     }
 
@@ -72,10 +79,16 @@ ColumnLayout {
                 Layout.fillWidth: true
 
                 TextField {
+                    id: keyField
+
                     Layout.preferredWidth: 150
                     text: modelData
                     placeholderText: "Property name"
-                    onEditingFinished: root.renameKey(modelData, text)
+
+                    onEditingFinished: {
+                        if (!root.renameKey(modelData, text))
+                            text = modelData;
+                    }
                 }
 
                 Button {

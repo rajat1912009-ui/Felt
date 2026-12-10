@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import argparse
@@ -17,7 +18,6 @@ from uriel.core.plugins import (
     install_plugin,
     list_plugins,
     remove_plugin,
-    update_plugin,
     verify_plugin,
 )
 from uriel.core.preflight import run_preflight
@@ -113,8 +113,34 @@ def _print_manifest(manifest: dict[str, Any]) -> None:
     print(f"  Files hashed: {len(files) if isinstance(files, (list, dict)) else 0}")
 
 
-def _install_all_plugins(paths: dict[str, Path], *, force_build: bool = False) -> None:
-    """Install/apply available or enabled plugins into `paths['workspace']`."""
+def _apply_or_update_plugin(
+    fid: str,
+    paths: dict[str, Path],
+    *,
+    existing: Any | None = None,
+) -> tuple[Any, bool]:
+    """Install a plugin, or remove and reinstall it in place if already enabled."""
+    if existing is None:
+        existing = next((p for p in list_plugins(paths) if p.id == fid), None)
+
+    updated = False
+    if existing is not None and existing.installed:
+        if existing.enabled:
+            remove_plugin(fid, paths)
+        updated = True
+
+    info = install_plugin(fid, paths)
+    verify_plugin(fid, paths)
+    return info, updated
+
+
+def _install_all_plugins(
+    paths: dict[str, Path],
+    *,
+    force_build: bool = False,
+    auto_build: bool = True,
+) -> None:
+    """Install or update all discovered plugins into `paths['workspace']`."""
     plugins = list_plugins(paths)
     if not plugins:
         print("No plugins found to apply.")
@@ -126,16 +152,19 @@ def _install_all_plugins(paths: dict[str, Path], *, force_build: bool = False) -
         if p.installed and not p.enabled:
             print(f"  -> Skipping disabled plugin: {p.id}")
             continue
-        info = install_plugin(p.id, paths)
-        verify_plugin(p.id, paths)
-        print(f"  -> Applied & verified: {info.id} ({info.version})")
+        info, updated = _apply_or_update_plugin(p.id, paths, existing=p)
+        verb = "Updated" if updated else "Applied"
+        print(f"  -> {verb} & verified: {info.id} ({info.version})")
         if info.requires_build:
             needs_build = True
 
     if needs_build:
-        print("\n=== Building Workspace C++ Plugins ===")
-        build_dir = build_workspace(paths["workspace"])
-        print(f"Build completed: {build_dir}")
+        if auto_build or force_build:
+            print("\n=== Building Workspace C++ Plugins ===")
+            build_dir = build_workspace(paths["workspace"])
+            print(f"Build completed: {build_dir}")
+        else:
+            print("\nNote: One or more plugins modify C++ sources. Run `uriel build` to recompile.")
 
 
 # ---------------------------------------------------------------------------
@@ -296,39 +325,42 @@ def cmd_plugin_action(args: argparse.Namespace) -> int:
     action = args.plugin_command
 
     if action == "install":
-    existing = next(
-        (plugin for plugin in list_plugins(paths) if plugin.id == fid),
-        None,
-    )
+        if fid is None:
+            _install_all_plugins(paths, force_build=args.build, auto_build=False)
+            return 0
 
-    if existing and existing.installed:
-        info = update_plugin(fid, paths)
-        print(f"Updated plugin: {info.id} ({info.version})")
-    else:
-        info = install_plugin(fid, paths)
-        print(f"Installed plugin: {info.id} ({info.version})")
+        info, updated = _apply_or_update_plugin(fid, paths)
+        verb = "Updated" if updated else "Applied"
+        print(f"{verb} plugin: {info.id} ({info.version})")
+
         if info.requires_build:
             if args.build:
                 build_workspace(paths["workspace"])
                 print("C++ plugins rebuilt successfully.")
             else:
                 print("Note: This plugin modifies C++ sources. Run `uriel build` to recompile.")
+
     elif action == "verify":
         verify_plugin(fid, paths)
         print(f"Plugin verified: {fid}")
+
     elif action == "remove":
         remove_plugin(fid, paths)
         print(f"Removed plugin: {fid} (user config preserved)")
+
     elif action == "enable":
         info = enable_plugin(fid, paths)
         print(f"Enabled plugin: {info.id}")
+
     elif action == "disable":
         disable_plugin(fid, paths)
         print(f"Disabled plugin: {fid} (user config preserved)")
+
     else:
         raise CLIError(f"Unknown plugin action: {action}")
 
     return 0
+
 
 
 def cmd_build(args: argparse.Namespace) -> int:
@@ -462,11 +494,29 @@ def _register_plugin_cmd(sub: Any) -> None:
     p_list.set_defaults(handler=cmd_plugin_list)
 
     for act in ("install", "verify", "remove", "enable", "disable"):
-        p = plug_sub.add_parser(act, help=f"{act.capitalize()} a plugin")
-        p.add_argument("name", help="Plugin identifier (e.g. shimeji)")
-        _add_ws_arg(p)
+        p = plug_sub.add_parser(
+            act,
+            help=(
+                "Install or update one plugin, or all discovered plugins if no name is given"
+                if act == "install"
+                else f"{act.capitalize()} a plugin"
+            ),
+        )
         if act == "install":
-            p.add_argument("--build", action="store_true", help="Automatically rebuild C++ plugins if required")
+            p.add_argument(
+                "name",
+                nargs="?",
+                default=None,
+                help="Plugin identifier (omit to install/update all discovered plugins)",
+            )
+            p.add_argument(
+                "--build",
+                action="store_true",
+                help="Automatically rebuild C++ plugins if required",
+            )
+        else:
+            p.add_argument("name", help="Plugin identifier (e.g. shimeji)")
+        _add_ws_arg(p)
         p.set_defaults(handler=cmd_plugin_action)
 
 

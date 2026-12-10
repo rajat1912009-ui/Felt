@@ -17,6 +17,11 @@ PageBase {
 
     ConfigStore {
         id: store
+
+        onRawTextChanged: {
+            if (root.rawMode)
+                rawEditor.text = store.rawText;
+        }
     }
 
     ColumnLayout {
@@ -72,15 +77,21 @@ PageBase {
             Button {
                 text: Tr.tr("Tree")
                 enabled: !root.rawMode
-                onClicked: root.rawMode = false
+
+                onClicked: {
+                    root.rawMode = false;
+                }
             }
 
             Button {
                 text: Tr.tr("Raw JSON")
                 enabled: root.rawMode
+
                 onClicked: {
                     root.rawMode = true;
-                    rawEditor.text = store.rawText || JSON.stringify(store.document, null, 4);
+                    rawEditor.text = store.dirty || !store.exists
+                        ? JSON.stringify(store.document, null, 4)
+                        : store.rawText;
                 }
             }
 
@@ -91,13 +102,19 @@ PageBase {
             Button {
                 text: Tr.tr("Reload")
                 enabled: store.loaded && !store.saving
-                onClicked: store.reloadDiscardingChanges()
+
+                onClicked: {
+                    store.reloadDiscardingChanges();
+                }
             }
 
             Button {
                 text: Tr.tr("Save")
                 enabled: store.loaded && store.dirty && !store.saving && !store.conflict
-                onClicked: store.save()
+
+                onClicked: {
+                    store.save();
+                }
             }
         }
 
@@ -111,7 +128,10 @@ PageBase {
             Layout.fillWidth: true
             visible: !root.rawMode && store.loaded && store.errorMessage.length === 0
             value: store.document
-            onValueEdited: nextValue => store.updateDocument(nextValue)
+
+            onValueEdited: nextValue => {
+                store.updateDocument(nextValue);
+            }
         }
 
         Label {
@@ -142,7 +162,10 @@ PageBase {
             Button {
                 text: Tr.tr("Apply JSON")
                 enabled: store.loaded && !store.saving && !store.conflict
-                onClicked: store.applyRaw(rawEditor.text)
+
+                onClicked: {
+                    store.applyRaw(rawEditor.text);
+                }
             }
         }
 
@@ -151,15 +174,6 @@ PageBase {
             text: Tr.tr("A .bak backup is created before overwriting an existing configuration. Removing this feature never deletes cli.json.")
             wrapMode: Text.WordWrap
             color: Colours.palette.m3outline
-        }
-    }
-
-    Connections {
-        target: store
-
-        function onRawTextChanged(): void {
-            if (root.rawMode)
-                rawEditor.text = store.rawText;
         }
     }
 }

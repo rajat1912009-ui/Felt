@@ -162,20 +162,23 @@ Item {
     }
 
     function applyRaw(source: string): bool {
-        try {
-            const parsed = parseDocument(source);
-            document = parsed;
-            rawText = source;
-            dirty = true;
-            conflict = false;
-            errorMessage = "";
-            statusText = "Raw JSON applied. Save to write the file.";
-            return true;
-        } catch (error) {
-            errorMessage = `Invalid JSON: ${error}`;
-            return false;
-        }
+    if (!loaded || saving || conflict)
+        return false;
+
+    try {
+        const parsed = parseDocument(source);
+        document = parsed;
+        rawText = source;
+        dirty = true;
+        conflict = false;
+        errorMessage = "";
+        statusText = "Raw JSON applied. Save to write the file.";
+        return true;
+    } catch (error) {
+        errorMessage = `Invalid JSON: ${error}`;
+        return false;
     }
+}
 
     function reloadDiscardingChanges(): void {
         dirty = false;

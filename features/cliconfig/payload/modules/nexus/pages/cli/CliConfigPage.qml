@@ -6,6 +6,9 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import Caelestia.Config
 import Caelestia.I18n
+import qs.components
+import qs.components.controls
+import qs.services
 import qs.modules.nexus.common
 
 PageBase {
@@ -35,27 +38,28 @@ PageBase {
             text: Tr.tr("Configuration file")
         }
 
-        Label {
+        StyledText {
             Layout.fillWidth: true
             text: store.path
             elide: Text.ElideMiddle
             wrapMode: Text.WrapAnywhere
+            color: Colours.palette.m3onSurfaceVariant
         }
 
-        Label {
+        StyledText {
             Layout.fillWidth: true
             text: store.statusText
             wrapMode: Text.WordWrap
         }
 
-        Label {
+        StyledText {
             Layout.fillWidth: true
             visible: store.dirty
             text: Tr.tr("You have unsaved changes.")
             color: Colours.palette.m3tertiary
         }
 
-        Label {
+        StyledText {
             Layout.fillWidth: true
             visible: store.errorMessage.length > 0
             text: store.errorMessage
@@ -63,7 +67,7 @@ PageBase {
             color: Colours.palette.m3error
         }
 
-        Label {
+        StyledText {
             Layout.fillWidth: true
             visible: store.conflict
             text: Tr.tr("The file was modified outside this editor. Your current edits are preserved. Reloading will discard them.")
@@ -73,8 +77,9 @@ PageBase {
 
         RowLayout {
             Layout.fillWidth: true
+            spacing: Tokens.spacing.small
 
-            Button {
+            TextButton {
                 text: Tr.tr("Tree")
                 enabled: !root.rawMode
 
@@ -83,7 +88,7 @@ PageBase {
                 }
             }
 
-            Button {
+            TextButton {
                 text: Tr.tr("Raw JSON")
                 enabled: root.rawMode
 
@@ -99,7 +104,7 @@ PageBase {
                 Layout.fillWidth: true
             }
 
-            Button {
+            TextButton {
                 text: Tr.tr("Reload")
                 enabled: store.loaded && !store.saving
 
@@ -108,7 +113,7 @@ PageBase {
                 }
             }
 
-            Button {
+            TextButton {
                 text: Tr.tr("Save")
                 enabled: store.loaded && store.dirty && !store.saving && !store.conflict
 
@@ -118,10 +123,10 @@ PageBase {
             }
         }
 
-        Rectangle {
+        StyledRect {
             Layout.fillWidth: true
             Layout.preferredHeight: 1
-            color: "#40808080"
+            color: Colours.palette.m3outlineVariant
         }
 
         JsonObjectEditor {
@@ -134,11 +139,12 @@ PageBase {
             }
         }
 
-        Label {
+        StyledText {
             Layout.fillWidth: true
             visible: !root.rawMode && store.loaded && store.errorMessage.length > 0
             text: Tr.tr("The configuration could not be parsed. Switch to Raw JSON to inspect or repair it.")
             wrapMode: Text.WordWrap
+            color: Colours.palette.m3error
         }
 
         ColumnLayout {
@@ -152,14 +158,23 @@ PageBase {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 420
 
-                font.family: "monospace"
-                font.pixelSize: 13
+                font: Tokens.font.body.small
+                color: Colours.palette.m3onSurface
+                placeholderTextColor: Colours.palette.m3onSurfaceVariant
+                selectionColor: Qt.alpha(Colours.palette.m3primary, 0.4)
+                selectedTextColor: Colours.palette.m3onSurface
                 wrapMode: TextEdit.NoWrap
                 selectByMouse: true
+                padding: Tokens.padding.medium
                 placeholderText: Tr.tr("Enter a JSON object...")
+
+                background: StyledRect {
+                    color: Colours.tPalette.m3surfaceContainer
+                    radius: Tokens.rounding.medium
+                }
             }
 
-            Button {
+            TextButton {
                 text: Tr.tr("Apply JSON")
                 enabled: store.loaded && !store.saving && !store.conflict
 
@@ -169,7 +184,7 @@ PageBase {
             }
         }
 
-        Label {
+        StyledText {
             Layout.fillWidth: true
             text: Tr.tr("A .bak backup is created before overwriting an existing configuration. Removing this feature never deletes cli.json.")
             wrapMode: Text.WordWrap

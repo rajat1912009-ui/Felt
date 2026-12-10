@@ -1,7 +1,14 @@
 
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Caelestia.Config
+import Caelestia.I18n
+import qs.components
+import qs.components.controls
+import qs.services
 
 ColumnLayout {
     id: root
@@ -41,8 +48,10 @@ ColumnLayout {
 
         const nextArray = root.value.slice();
         const selectedValue = nextArray[index];
+
         nextArray[index] = nextArray[destination];
         nextArray[destination] = selectedValue;
+
         valueEdited(nextArray);
     }
 
@@ -52,6 +61,8 @@ ColumnLayout {
         valueEdited(nextArray);
     }
 
+    spacing: Tokens.spacing.medium
+
     Repeater {
         model: root.value
 
@@ -60,63 +71,81 @@ ColumnLayout {
             required property int index
 
             Layout.fillWidth: true
-            spacing: 4
+            spacing: Tokens.spacing.small
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: Tokens.spacing.small
 
-                Label {
+                StyledText {
                     text: `#${index}`
+                    color: Colours.palette.m3onSurfaceVariant
+                    font: Tokens.font.label.medium
                 }
 
                 Item {
                     Layout.fillWidth: true
                 }
 
-                Button {
+                TextButton {
                     text: "↑"
                     enabled: index > 0
+                    type: TextButton.Text
+
                     onClicked: root.moveAt(index, -1)
                 }
 
-                Button {
+                TextButton {
                     text: "↓"
                     enabled: index < root.value.length - 1
+                    type: TextButton.Text
+
                     onClicked: root.moveAt(index, 1)
                 }
 
-                Button {
-                    text: "Remove"
+                TextButton {
+                    text: Tr.tr("Remove")
+                    type: TextButton.Text
+
                     onClicked: root.removeAt(index)
                 }
             }
 
             JsonValueEditor {
                 Layout.fillWidth: true
-                Layout.leftMargin: 12
+                Layout.leftMargin: Tokens.padding.medium
+
                 value: modelData
-                onValueEdited: nextValue => root.replaceAt(index, nextValue)
+
+                onValueEdited: nextValue => {
+                    root.replaceAt(index, nextValue);
+                }
             }
 
-            Rectangle {
+            StyledRect {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 1
-                color: "#40808080"
+                color: Colours.palette.m3outlineVariant
             }
         }
     }
 
     RowLayout {
         Layout.fillWidth: true
+        spacing: Tokens.spacing.small
 
-        ComboBox {
+        StyledComboBox {
             id: newValueType
+
+            Layout.preferredWidth: 125
 
             model: ["string", "number", "boolean", "object", "array", "null"]
         }
 
-        Button {
-            text: "Add entry"
+        TextButton {
+            text: Tr.tr("Add entry")
+            type: TextButton.Filled
+
             onClicked: root.addValue()
         }
     }

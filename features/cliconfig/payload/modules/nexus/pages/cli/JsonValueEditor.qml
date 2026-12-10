@@ -1,7 +1,14 @@
 
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import Caelestia.Config
+import Caelestia.I18n
+import qs.components
+import qs.components.controls
+import qs.services
 
 ColumnLayout {
     id: root
@@ -22,6 +29,11 @@ ColumnLayout {
 
     signal valueEdited(var nextValue)
 
+    /**
+     * Creates an empty value for the selected JSON type.
+     * @param typeName JSON type name.
+     * @returns A default value matching the requested type.
+     */
     function defaultValue(typeName: string): var {
         switch (typeName) {
         case "string":
@@ -39,41 +51,58 @@ ColumnLayout {
         }
     }
 
+    /**
+     * Replaces the current value with the selected type's default.
+     * @param typeName JSON type name.
+     */
     function convertValue(typeName: string): void {
         valueEdited(defaultValue(typeName));
     }
 
+    spacing: Tokens.spacing.small
+
     RowLayout {
         Layout.fillWidth: true
+        spacing: Tokens.spacing.small
 
-        ComboBox {
-            Layout.preferredWidth: 115
+        StyledComboBox {
+            Layout.preferredWidth: 125
+
             model: root.typeNames
             currentIndex: root.typeNames.indexOf(root.valueType)
+
             onActivated: index => root.convertValue(root.typeNames[index])
         }
 
-        TextField {
+        StyledTextField {
             Layout.fillWidth: true
+
             visible: root.valueType === "string"
             text: root.valueType === "string" ? root.value : ""
-            placeholderText: "String value"
+            placeholderText: Tr.tr("String value")
+
             onEditingFinished: {
                 if (text !== root.value)
                     root.valueEdited(text);
             }
         }
 
-        TextField {
+        StyledTextField {
             Layout.fillWidth: true
+
             visible: root.valueType === "number"
             text: root.valueType === "number" ? String(root.value) : ""
-            placeholderText: "Number value"
+            placeholderText: Tr.tr("Number value")
             validator: DoubleValidator {}
+
             onEditingFinished: {
                 const parsed = Number(text);
-                if (Number.isFinite(parsed) && parsed !== root.value)
+
+                if (text.trim().length > 0
+                        && Number.isFinite(parsed)
+                        && parsed !== root.value) {
                     root.valueEdited(parsed);
+                }
             }
         }
 
@@ -81,12 +110,17 @@ ColumnLayout {
             visible: root.valueType === "boolean"
             checked: root.valueType === "boolean" && root.value
             text: checked ? "true" : "false"
+
             onToggled: root.valueEdited(checked)
         }
 
-        Label {
+        StyledText {
+            Layout.alignment: Qt.AlignVCenter
+
             visible: root.valueType === "null"
             text: "null"
+            color: Colours.palette.m3onSurfaceVariant
+            font: Tokens.font.label.medium
         }
     }
 

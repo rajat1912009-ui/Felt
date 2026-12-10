@@ -3,8 +3,12 @@ import QtQuick
 import Quickshell.Io
 import qs.utils
 
-QtObject {
+Item {
     id: root
+
+    visible: false
+    width: 0
+    height: 0
 
     readonly property string path: `${Paths.config}/cli.json`
 

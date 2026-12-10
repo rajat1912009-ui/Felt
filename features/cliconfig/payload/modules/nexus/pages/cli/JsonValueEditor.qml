@@ -61,106 +61,122 @@ ColumnLayout {
 
     spacing: Tokens.spacing.small
 
-    RowLayout {
+    StyledRect {
         Layout.fillWidth: true
-        spacing: Tokens.spacing.small
+        radius: Tokens.rounding.medium
+        color: Colours.palette.m3surfaceContainer
+        implicitHeight: contentColumn.implicitHeight
+            + Tokens.padding.medium * 2
 
-        StyledComboBox {
-            Layout.preferredWidth: 125
+        ColumnLayout {
+            id: contentColumn
 
-            model: root.typeNames
-            currentIndex: root.typeNames.indexOf(root.valueType)
+            anchors.fill: parent
+            anchors.margins: Tokens.padding.medium
+            spacing: Tokens.spacing.medium
 
-            onActivated: index => root.convertValue(root.typeNames[index])
-        }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Tokens.spacing.small
 
-        StyledTextField {
-            Layout.fillWidth: true
+                StyledComboBox {
+                    Layout.preferredWidth: 125
 
-            visible: root.valueType === "string"
-            text: root.valueType === "string" ? root.value : ""
-            placeholderText: Tr.tr("String value")
+                    model: root.typeNames
+                    currentIndex: root.typeNames.indexOf(root.valueType)
 
-            onEditingFinished: {
-                if (text !== root.value)
-                    root.valueEdited(text);
-            }
-        }
+                    onActivated: index => root.convertValue(root.typeNames[index])
+                }
 
-        StyledTextField {
-            Layout.fillWidth: true
+                StyledTextField {
+                    Layout.fillWidth: true
 
-            visible: root.valueType === "number"
-            text: root.valueType === "number" ? String(root.value) : ""
-            placeholderText: Tr.tr("Number value")
-            validator: DoubleValidator {}
+                    visible: root.valueType === "string"
+                    text: root.valueType === "string" ? root.value : ""
+                    placeholderText: Tr.tr("String value")
 
-            onEditingFinished: {
-                const parsed = Number(text);
+                    onEditingFinished: {
+                        if (text !== root.value)
+                            root.valueEdited(text);
+                    }
+                }
 
-                if (text.trim().length > 0
-                        && Number.isFinite(parsed)
-                        && parsed !== root.value) {
-                    root.valueEdited(parsed);
+                StyledTextField {
+                    Layout.fillWidth: true
+
+                    visible: root.valueType === "number"
+                    text: root.valueType === "number" ? String(root.value) : ""
+                    placeholderText: Tr.tr("Number value")
+                    validator: DoubleValidator {}
+
+                    onEditingFinished: {
+                        const parsed = Number(text);
+
+                        if (text.trim().length > 0
+                                && Number.isFinite(parsed)
+                                && parsed !== root.value) {
+                            root.valueEdited(parsed);
+                        }
+                    }
+                }
+
+                CheckBox {
+                    visible: root.valueType === "boolean"
+                    checked: root.valueType === "boolean" && root.value
+                    text: checked ? "true" : "false"
+
+                    onToggled: root.valueEdited(checked)
+                }
+
+                StyledText {
+                    Layout.alignment: Qt.AlignVCenter
+
+                    visible: root.valueType === "null"
+                    text: "null"
+                    color: Colours.palette.m3onSurfaceVariant
+                    font: Tokens.font.label.medium
                 }
             }
-        }
 
-        CheckBox {
-            visible: root.valueType === "boolean"
-            checked: root.valueType === "boolean" && root.value
-            text: checked ? "true" : "false"
+            Loader {
+                id: objectEditorLoader
 
-            onToggled: root.valueEdited(checked)
-        }
+                Layout.fillWidth: true
+                active: root.valueType === "object"
+                source: Qt.resolvedUrl("JsonObjectEditor.qml")
 
-        StyledText {
-            Layout.alignment: Qt.AlignVCenter
+                onLoaded: {
+                    item.value = Qt.binding(() => root.value);
+                }
+            }
 
-            visible: root.valueType === "null"
-            text: "null"
-            color: Colours.palette.m3onSurfaceVariant
-            font: Tokens.font.label.medium
-        }
-    }
+            Connections {
+                target: objectEditorLoader.item
 
-    Loader {
-        id: objectEditorLoader
+                function onValueEdited(nextValue): void {
+                    root.valueEdited(nextValue);
+                }
+            }
 
-        Layout.fillWidth: true
-        active: root.valueType === "object"
-        source: Qt.resolvedUrl("JsonObjectEditor.qml")
+            Loader {
+                id: arrayEditorLoader
 
-        onLoaded: {
-            item.value = Qt.binding(() => root.value);
-        }
-    }
+                Layout.fillWidth: true
+                active: root.valueType === "array"
+                source: Qt.resolvedUrl("JsonArrayEditor.qml")
 
-    Connections {
-        target: objectEditorLoader.item
+                onLoaded: {
+                    item.value = Qt.binding(() => root.value);
+                }
+            }
 
-        function onValueEdited(nextValue): void {
-            root.valueEdited(nextValue);
-        }
-    }
+            Connections {
+                target: arrayEditorLoader.item
 
-    Loader {
-        id: arrayEditorLoader
-
-        Layout.fillWidth: true
-        active: root.valueType === "array"
-        source: Qt.resolvedUrl("JsonArrayEditor.qml")
-
-        onLoaded: {
-            item.value = Qt.binding(() => root.value);
-        }
-    }
-
-    Connections {
-        target: arrayEditorLoader.item
-
-        function onValueEdited(nextValue): void {
-            root.valueEdited(nextValue);
+                function onValueEdited(nextValue): void {
+                    root.valueEdited(nextValue);
+                }
+            }
         }
     }
 }

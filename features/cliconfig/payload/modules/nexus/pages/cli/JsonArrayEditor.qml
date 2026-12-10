@@ -1,4 +1,5 @@
 
+
 pragma ComponentBehavior: Bound
 
 import QtQuick
@@ -63,90 +64,108 @@ ColumnLayout {
 
     spacing: Tokens.spacing.medium
 
-    Repeater {
-        model: root.value
+    StyledRect {
+        Layout.fillWidth: true
 
-        delegate: ColumnLayout {
-            required property var modelData
-            required property int index
+        radius: Tokens.rounding.medium
+        color: Colours.palette.m3surfaceContainer
 
-            Layout.fillWidth: true
-            spacing: Tokens.spacing.small
+        implicitHeight: contentColumn.implicitHeight
+            + Tokens.padding.medium * 2
+
+        ColumnLayout {
+            id: contentColumn
+
+            anchors.fill: parent
+            anchors.margins: Tokens.padding.medium
+            spacing: Tokens.spacing.medium
+
+            Repeater {
+                model: root.value
+
+                delegate: ColumnLayout {
+                    required property var modelData
+                    required property int index
+
+                    Layout.fillWidth: true
+                    spacing: Tokens.spacing.small
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Tokens.spacing.small
+
+                        StyledText {
+                            text: `#${index}`
+                            color: Colours.palette.m3onSurfaceVariant
+                            font: Tokens.font.label.medium
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                        }
+
+                        TextButton {
+                            text: "↑"
+                            enabled: index > 0
+                            type: TextButton.Text
+
+                            onClicked: root.moveAt(index, -1)
+                        }
+
+                        TextButton {
+                            text: "↓"
+                            enabled: index < root.value.length - 1
+                            type: TextButton.Text
+
+                            onClicked: root.moveAt(index, 1)
+                        }
+
+                        TextButton {
+                            text: Tr.tr("Remove")
+                            type: TextButton.Text
+
+                            onClicked: root.removeAt(index)
+                        }
+                    }
+
+                    JsonValueEditor {
+                        Layout.fillWidth: true
+                        Layout.leftMargin: Tokens.padding.medium
+
+                        value: modelData
+
+                        onValueEdited: nextValue => {
+                            root.replaceAt(index, nextValue);
+                        }
+                    }
+
+                    StyledRect {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: Colours.palette.m3outlineVariant
+                    }
+                }
+            }
 
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Tokens.spacing.small
 
-                StyledText {
-                    text: `#${index}`
-                    color: Colours.palette.m3onSurfaceVariant
-                    font: Tokens.font.label.medium
-                }
+                StyledComboBox {
+                    id: newValueType
 
-                Item {
-                    Layout.fillWidth: true
-                }
+                    Layout.preferredWidth: 125
 
-                TextButton {
-                    text: "↑"
-                    enabled: index > 0
-                    type: TextButton.Text
-
-                    onClicked: root.moveAt(index, -1)
+                    model: ["string", "number", "boolean", "object", "array", "null"]
                 }
 
                 TextButton {
-                    text: "↓"
-                    enabled: index < root.value.length - 1
-                    type: TextButton.Text
+                    text: Tr.tr("Add entry")
+                    type: TextButton.Filled
 
-                    onClicked: root.moveAt(index, 1)
-                }
-
-                TextButton {
-                    text: Tr.tr("Remove")
-                    type: TextButton.Text
-
-                    onClicked: root.removeAt(index)
+                    onClicked: root.addValue()
                 }
             }
-
-            JsonValueEditor {
-                Layout.fillWidth: true
-                Layout.leftMargin: Tokens.padding.medium
-
-                value: modelData
-
-                onValueEdited: nextValue => {
-                    root.replaceAt(index, nextValue);
-                }
-            }
-
-            StyledRect {
-                Layout.fillWidth: true
-                Layout.preferredHeight: 1
-                color: Colours.palette.m3outlineVariant
-            }
-        }
-    }
-
-    RowLayout {
-        Layout.fillWidth: true
-        spacing: Tokens.spacing.small
-
-        StyledComboBox {
-            id: newValueType
-
-            Layout.preferredWidth: 125
-
-            model: ["string", "number", "boolean", "object", "array", "null"]
-        }
-
-        TextButton {
-            text: Tr.tr("Add entry")
-            type: TextButton.Filled
-
-            onClicked: root.addValue()
         }
     }
 }

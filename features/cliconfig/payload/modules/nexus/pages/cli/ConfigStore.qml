@@ -1,5 +1,4 @@
 
-
 import QtQuick
 import Quickshell.Io
 import qs.utils
@@ -22,6 +21,91 @@ QtObject {
     property bool saving: false
     property string pendingText: ""
 
+    property FileView fileView: FileView {
+        path: root.path
+        watchChanges: true
+        atomicWrites: true
+        printErrors: false
+
+        onLoaded: {
+            if (root.saving)
+                return;
+
+            if (root.dirty) {
+                root.conflict = true;
+                root.statusText = "The file changed externally. Resolve the conflict before saving.";
+                return;
+            }
+
+            root.acceptLoadedText(text());
+        }
+
+        onLoadFailed: error => {
+            if (root.saving)
+                return;
+
+            if (error === FileViewError.FileNotFound) {
+                root.document = ({});
+                root.rawText = "";
+                root.savedText = "";
+                root.loaded = true;
+                root.exists = false;
+                root.dirty = false;
+                root.conflict = false;
+                root.errorMessage = "";
+                root.statusText = "No cli.json exists yet. Save to create it.";
+                return;
+            }
+
+            root.loaded = true;
+            root.errorMessage = `Unable to read cli.json: ${error}`;
+            root.statusText = "Configuration loading failed.";
+        }
+
+        onFileChanged: {
+            if (root.saving)
+                return;
+
+            if (root.dirty) {
+                root.conflict = true;
+                root.statusText = "External modification detected. Your edits have been preserved.";
+                return;
+            }
+
+            reload();
+        }
+
+        onSaved: {
+            root.savedText = root.pendingText;
+            root.rawText = root.pendingText;
+            root.exists = true;
+            root.dirty = false;
+            root.conflict = false;
+            root.saving = false;
+            root.errorMessage = "";
+            root.statusText = "Configuration saved.";
+        }
+
+        onSaveFailed: error => {
+            root.saving = false;
+            root.errorMessage = `Unable to save cli.json: ${error}`;
+            root.statusText = "Save failed.";
+        }
+    }
+
+    property Process backupProcess: Process {
+        onExited: code => {
+            if (code !== 0) {
+                root.saving = false;
+                root.errorMessage = "Backup failed. The original configuration was not modified.";
+                root.statusText = "Save cancelled.";
+                return;
+            }
+
+            root.writePendingText();
+        }
+    }
+
     function parseDocument(source: string): var {
         const parsed = JSON.parse(source);
 
@@ -33,7 +117,7 @@ QtObject {
 
     function loadDocument(): void {
         errorMessage = "";
-        file.reload();
+        fileView.reload();
     }
 
     function acceptLoadedText(source: string): void {
@@ -118,97 +202,9 @@ QtObject {
 
     function writePendingText(): void {
         statusText = "Writing configuration...";
-        file.setText(pendingText);
-    }
-
-    FileView {
-        id: file
-
-        path: root.path
-        watchChanges: true
-        atomicWrites: true
-        printErrors: false
-
-        onLoaded: {
-            if (root.saving)
-                return;
-
-            if (root.dirty) {
-                root.conflict = true;
-                root.statusText = "The file changed externally. Resolve the conflict before saving.";
-                return;
-            }
-
-            root.acceptLoadedText(text());
-        }
-
-        onLoadFailed: error => {
-            if (root.saving)
-                return;
-
-            if (error === FileViewError.FileNotFound) {
-                root.document = ({});
-                root.rawText = "";
-                root.savedText = "";
-                root.loaded = true;
-                root.exists = false;
-                root.dirty = false;
-                root.conflict = false;
-                root.errorMessage = "";
-                root.statusText = "No cli.json exists yet. Save to create it.";
-                return;
-            }
-
-            root.loaded = true;
-            root.errorMessage = `Unable to read cli.json: ${error}`;
-            root.statusText = "Configuration loading failed.";
-        }
-
-        onFileChanged: {
-            if (root.saving)
-                return;
-
-            if (root.dirty) {
-                root.conflict = true;
-                root.statusText = "External modification detected. Your edits have been preserved.";
-                return;
-            }
-
-            reload();
-        }
-
-        onSaved: {
-            root.savedText = root.pendingText;
-            root.rawText = root.pendingText;
-            root.exists = true;
-            root.dirty = false;
-            root.conflict = false;
-            root.saving = false;
-            root.errorMessage = "";
-            root.statusText = "Configuration saved.";
-        }
-
-        onSaveFailed: error => {
-            root.saving = false;
-            root.errorMessage = `Unable to save cli.json: ${error}`;
-            root.statusText = "Save failed.";
-        }
-    }
-
-    Process {
-        id: backupProcess
-
-        onExited: code => {
-            if (code !== 0) {
-                root.saving = false;
-                root.errorMessage = "Backup failed. The original configuration was not modified.";
-                root.statusText = "Save cancelled.";
-                return;
-            }
-
-            root.writePendingText();
-        }
+        fileView.setText(pendingText);
     }
 
     Component.onCompleted: loadDocument()
 }
+

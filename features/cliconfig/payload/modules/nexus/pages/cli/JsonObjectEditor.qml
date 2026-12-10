@@ -5,94 +5,157 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import Caelestia.Config
+import Caelestia.I18n
 import qs.components
+import qs.components.controls
 import qs.services
 
-ComboBox {
+ColumnLayout {
     id: root
 
-    implicitHeight: 40
-    font: Tokens.font.body.small
+    property var value: ({})
 
-    contentItem: StyledText {
-        leftPadding: Tokens.padding.medium
-        rightPadding: indicator.width + Tokens.spacing.small
+    signal valueEdited(var nextValue)
 
-        text: root.displayText
-        color: Colours.palette.m3onSurface
-        font: Tokens.font.body.small
-        verticalAlignment: Text.AlignVCenter
-        elide: Text.ElideRight
-    }
-
-    indicator: MaterialIcon {
-        x: root.width - width - Tokens.padding.medium
-        anchors.verticalCenter: parent.verticalCenter
-
-        text: "arrow_drop_down"
-        color: Colours.palette.m3onSurfaceVariant
-        fontStyle: Tokens.font.icon.small
-    }
-
-    background: StyledRect {
-        radius: Tokens.rounding.small
-        color: Colours.palette.m3surfaceContainerHigh
-        border.width: root.activeFocus ? 2 : 1
-        border.color: root.activeFocus
-            ? Colours.palette.m3primary
-            : Colours.palette.m3outlineVariant
-    }
-
-    delegate: ItemDelegate {
-        required property var modelData
-        required property int index
-
-        width: root.width
-        implicitHeight: 40
-        highlighted: root.highlightedIndex === index
-
-        contentItem: StyledText {
-            text: typeof modelData === "string"
-                ? modelData
-                : String(modelData)
-            color: parent.highlighted
-                ? Colours.palette.m3onSecondaryContainer
-                : Colours.palette.m3onSurface
-            font: Tokens.font.body.small
-            verticalAlignment: Text.AlignVCenter
-            leftPadding: Tokens.padding.medium
-        }
-
-        background: StyledRect {
-            radius: Tokens.rounding.small
-            color: parent.highlighted
-                ? Colours.palette.m3secondaryContainer
-                : "transparent"
+    function createDefaultValue(typeName: string): var {
+        switch (typeName) {
+        case "number": return 0;
+        case "boolean": return false;
+        case "object": return ({});
+        case "array": return [];
+        case "null": return null;
+        default: return "";
         }
     }
 
-    popup: Popup {
-        y: root.height + Tokens.spacing.extraSmall
-        width: root.width
-        padding: Tokens.padding.extraSmall
+    function replaceValue(key: string, nextValue: var): void {
+        const updatedObject = Object.assign(Object.create(null), root.value);
+        updatedObject[key] = nextValue;
+        valueEdited(updatedObject);
+    }
 
-        implicitHeight: Math.min(
-            contentItem.implicitHeight + padding * 2,
-            240
-        )
+    function removeKey(key: string): void {
+        const updatedObject = Object.assign(Object.create(null), root.value);
+        delete updatedObject[key];
+        valueEdited(updatedObject);
+    }
 
-        contentItem: ListView {
-            clip: true
-            implicitHeight: contentHeight
-            model: root.delegateModel
-            currentIndex: root.highlightedIndex
+    function renameKey(oldKey: string, newKey: string): bool {
+        const cleanKey = newKey.trim();
+
+        if (!cleanKey || cleanKey === oldKey)
+            return false;
+
+        if (Object.prototype.hasOwnProperty.call(root.value, cleanKey))
+            return false;
+
+        const updatedObject = Object.create(null);
+
+        for (const existingKey of Object.keys(root.value)) {
+            const targetKey = existingKey === oldKey ? cleanKey : existingKey;
+            updatedObject[targetKey] = root.value[existingKey];
         }
 
-        background: StyledRect {
-            radius: Tokens.rounding.medium
-            color: Colours.palette.m3surfaceContainer
-            border.width: 1
-            border.color: Colours.palette.m3outlineVariant
+        valueEdited(updatedObject);
+        return true;
+    }
+
+    function addKey(): void {
+        const cleanKey = newKeyField.text.trim();
+
+        if (!cleanKey || Object.prototype.hasOwnProperty.call(root.value, cleanKey))
+            return;
+
+        const updatedObject = Object.assign(Object.create(null), root.value);
+        updatedObject[cleanKey] = root.createDefaultValue(newValueType.currentText);
+
+        valueEdited(updatedObject);
+        newKeyField.text = "";
+    }
+
+    spacing: Tokens.spacing.medium
+
+    Repeater {
+        model: Object.keys(root.value)
+
+        delegate: ColumnLayout {
+            required property string modelData
+
+            Layout.fillWidth: true
+            spacing: Tokens.spacing.small
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Tokens.spacing.small
+
+                StyledTextField {
+                    id: keyField
+
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 150
+
+                    text: modelData
+                    placeholderText: Tr.tr("Property name")
+                    supportingText: Tr.tr("Rename property")
+
+                    onEditingFinished: {
+                        if (!root.renameKey(modelData, text))
+                            text = modelData;
+                    }
+                }
+
+                TextButton {
+                    text: Tr.tr("Remove")
+                    type: TextButton.Text
+
+                    onClicked: root.removeKey(modelData)
+                }
+            }
+
+            JsonValueEditor {
+                Layout.fillWidth: true
+                Layout.leftMargin: Tokens.padding.medium
+
+                value: root.value[modelData]
+
+                onValueEdited: nextValue => {
+                    root.replaceValue(modelData, nextValue);
+                }
+            }
+
+            StyledRect {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: Colours.palette.m3outlineVariant
+            }
+        }
+    }
+
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Tokens.spacing.small
+
+        StyledTextField {
+            id: newKeyField
+
+            Layout.fillWidth: true
+            placeholderText: Tr.tr("New property name")
+        }
+
+        StyledComboBox {
+            id: newValueType
+
+            Layout.preferredWidth: 125
+            model: ["string", "number", "boolean", "object", "array", "null"]
+            currentIndex: 0
+        }
+
+        TextButton {
+            text: Tr.tr("Add")
+            type: TextButton.Filled
+            enabled: newKeyField.text.trim().length > 0
+
+            onClicked: root.addKey()
         }
     }
 }

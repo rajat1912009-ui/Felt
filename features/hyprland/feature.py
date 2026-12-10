@@ -22,7 +22,7 @@ PAYLOAD_FILES = (
 
 PLUGIN_META = {
     "name": "Hyprland Configuration Manager",
-    "version": "0.5.1",
+    "version": "0.1.5",
     "description": "Adds grouped Hyprland variables and lazy, source-aware keybind management to Nexus.",
     "requires_build": False,
     # Runtime config files are read/edited only when the user opens Nexus. The

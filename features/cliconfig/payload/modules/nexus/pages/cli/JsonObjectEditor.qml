@@ -1,5 +1,4 @@
 
-
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -10,6 +9,17 @@ ColumnLayout {
     property var value: ({})
 
     signal valueEdited(var nextValue)
+
+    function createDefaultValue(typeName: string): var {
+        switch (typeName) {
+        case "number": return 0;
+        case "boolean": return false;
+        case "object": return ({});
+        case "array": return [];
+        case "null": return null;
+        default: return "";
+        }
+    }
 
     function replaceValue(key: string, nextValue: var): void {
         const nextObject = Object.assign({}, root.value);
@@ -44,7 +54,7 @@ ColumnLayout {
             return;
 
         const nextObject = Object.assign({}, root.value);
-        nextObject[cleanKey] = newValueType.currentValue;
+        nextObject[cleanKey] = root.createDefaultValue(newValueType.currentText);
         valueEdited(nextObject);
         newKeyField.text = "";
     }
@@ -62,8 +72,6 @@ ColumnLayout {
                 Layout.fillWidth: true
 
                 TextField {
-                    id: keyField
-
                     Layout.preferredWidth: 150
                     text: modelData
                     placeholderText: "Property name"
@@ -104,17 +112,6 @@ ColumnLayout {
         ComboBox {
             id: newValueType
 
-            property var currentValue: {
-                switch (currentText) {
-                case "number": return 0;
-                case "boolean": return false;
-                case "object": return ({});
-                case "array": return [];
-                case "null": return null;
-                default: return "";
-                }
-            }
-
             model: ["string", "number", "boolean", "object", "array", "null"]
         }
 
@@ -125,3 +122,4 @@ ColumnLayout {
         }
     }
 }
+

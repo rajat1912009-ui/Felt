@@ -10,6 +10,17 @@ ColumnLayout {
 
     signal valueEdited(var nextValue)
 
+    function createDefaultValue(typeName: string): var {
+        switch (typeName) {
+        case "number": return 0;
+        case "boolean": return false;
+        case "object": return ({});
+        case "array": return [];
+        case "null": return null;
+        default: return "";
+        }
+    }
+
     function replaceAt(index: int, nextValue: var): void {
         const nextArray = root.value.slice();
         nextArray[index] = nextValue;
@@ -37,7 +48,7 @@ ColumnLayout {
 
     function addValue(): void {
         const nextArray = root.value.slice();
-        nextArray.push(newValueType.currentValue);
+        nextArray.push(root.createDefaultValue(newValueType.currentText));
         valueEdited(nextArray);
     }
 
@@ -100,17 +111,6 @@ ColumnLayout {
 
         ComboBox {
             id: newValueType
-
-            property var currentValue: {
-                switch (currentText) {
-                case "number": return 0;
-                case "boolean": return false;
-                case "object": return ({});
-                case "array": return [];
-                case "null": return null;
-                default: return "";
-                }
-            }
 
             model: ["string", "number", "boolean", "object", "array", "null"]
         }

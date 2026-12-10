@@ -9,7 +9,7 @@ PAYLOAD_ROOT = Path(__file__).resolve().parent / "payload"
 
 PLUGIN_META = {
     "name": "AI Assistant and Dino",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "description": "Adds an opt-in AI assistant and the Dino game to the sidebar.",
     "requires_build": False,
     "config_paths": [],

@@ -30,10 +30,9 @@ SHELL_ANCHOR = "        // Shell\n"
 
 REQUIRED_PAYLOAD_FILES = (
     "modules/nexus/pages/cli/CliConfigPage.qml",
-    "modules/nexus/pages/cli/ConfigStore.qml",
-    "modules/nexus/pages/cli/JsonObjectEditor.qml",
-    "modules/nexus/pages/cli/JsonArrayEditor.qml",
-    "modules/nexus/pages/cli/JsonValueEditor.qml",
+    "modules/nexus/pages/cli/CliConfigStore.qml",
+    "modules/nexus/pages/cli/CliPresetsSection.qml",
+    "modules/nexus/pages/cli/JsonNodeCard.qml",
 )
 
 

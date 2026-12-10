@@ -1,4 +1,3 @@
-
 pragma ComponentBehavior: Bound
 
 import QtQuick
@@ -17,78 +16,53 @@ PageBase {
     title: Tr.tr("CLI Configuration")
 
     property bool rawMode: false
-
-    ConfigStore {
-        id: store
-
-        onRawTextChanged: {
-            if (root.rawMode)
-                rawEditor.text = store.rawText;
-        }
-    }
+    readonly property CliConfigStore store: CliConfigStore {}
 
     ColumnLayout {
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.top: parent.top
         width: root.cappedWidth
-        spacing: Tokens.spacing.medium
+        spacing: Tokens.spacing.extraSmall / 2
 
-        StyledRect {
+        // Top control bar
+        ConnectedRect {
             Layout.fillWidth: true
-
-            radius: Tokens.rounding.medium
-            color: Colours.palette.m3surfaceContainer
-
-            implicitHeight: contentColumn.implicitHeight
-                + Tokens.padding.medium * 2
+            first: true
+            last: true
+            implicitHeight: headerCol.implicitHeight + Tokens.padding.large * 2
 
             ColumnLayout {
-                id: contentColumn
-
+                id: headerCol
                 anchors.fill: parent
-                anchors.margins: Tokens.padding.medium
-                spacing: Tokens.spacing.medium
+                anchors.margins: Tokens.padding.large
+                spacing: Tokens.spacing.small
 
-                SectionHeader {
-                    first: true
-                    text: Tr.tr("Configuration file")
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Tokens.spacing.small
+
+                    StyledText {
+                        Layout.fillWidth: true
+                        text: root.store.configPath
+                        elide: Text.ElideMiddle
+                        color: Colours.palette.m3onSurfaceVariant
+                        font: Tokens.font.body.small
+                    }
+
+                    StyledText {
+                        text: root.store.dirty ? Tr.tr("Unsaved") : root.store.statusText
+                        color: root.store.dirty ? Colours.palette.m3tertiary : Colours.palette.m3onSurfaceVariant
+                        font: Tokens.font.label.medium
+                    }
                 }
 
                 StyledText {
                     Layout.fillWidth: true
-                    text: store.path
-                    elide: Text.ElideMiddle
-                    wrapMode: Text.WrapAnywhere
-                    color: Colours.palette.m3onSurfaceVariant
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    text: store.statusText
-                    wrapMode: Text.WordWrap
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    visible: store.dirty
-                    text: Tr.tr("You have unsaved changes.")
-                    color: Colours.palette.m3tertiary
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    visible: store.errorMessage.length > 0
-                    text: store.errorMessage
+                    visible: root.store.errorText.length > 0
+                    text: root.store.errorText
                     wrapMode: Text.WordWrap
                     color: Colours.palette.m3error
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    visible: store.conflict
-                    text: Tr.tr("The file was modified outside this editor. Your current edits are preserved. Reloading will discard them.")
-                    wrapMode: Text.WordWrap
-                    color: Colours.palette.m3error
+                    font: Tokens.font.body.small
                 }
 
                 RowLayout {
@@ -96,121 +70,111 @@ PageBase {
                     spacing: Tokens.spacing.small
 
                     TextButton {
-                        text: Tr.tr("Tree")
-                        enabled: !root.rawMode
-
+                        text: Tr.tr("Visual")
+                        type: !root.rawMode ? TextButton.Filled : TextButton.Tonal
                         onClicked: root.rawMode = false
                     }
 
                     TextButton {
                         text: Tr.tr("Raw JSON")
-                        enabled: root.rawMode
-
+                        type: root.rawMode ? TextButton.Filled : TextButton.Tonal
                         onClicked: {
                             root.rawMode = true;
-                            rawEditor.text = store.dirty || !store.exists
-                                ? JSON.stringify(store.document, null, 4)
-                                : store.rawText;
+                            rawEditor.text = JSON.stringify(root.store.doc, null, 4);
                         }
                     }
 
-                    Item {
-                        Layout.fillWidth: true
-                    }
+                    Item { Layout.fillWidth: true }
 
                     TextButton {
                         text: Tr.tr("Reload")
-                        enabled: store.loaded && !store.saving
-
-                        onClicked: store.reloadDiscardingChanges()
+                        type: TextButton.Text
+                        enabled: root.store.loaded && !root.store.saving
+                        onClicked: root.store.reload()
                     }
 
                     TextButton {
                         text: Tr.tr("Save")
-                        enabled: store.loaded
-                            && store.dirty
-                            && !store.saving
-                            && !store.conflict
+                        type: TextButton.Filled
+                        enabled: root.store.loaded && root.store.dirty && !root.store.saving
+                        onClicked: root.store.save()
+                    }
+                }
+            }
+        }
 
-                        onClicked: store.save()
+        // Visual mode
+        CliPresetsSection {
+            visible: !root.rawMode
+            store: root.store
+        }
+
+        SectionHeader {
+            visible: !root.rawMode
+            text: Tr.tr("All keys")
+        }
+
+        JsonNodeCard {
+            Layout.fillWidth: true
+            visible: !root.rawMode && root.store.loaded
+            value: root.store.doc
+            depth: 0
+            isRoot: true
+            onValueEdited: nextVal => root.store.commit(nextVal, "")
+        }
+
+        // Raw JSON mode
+        SectionHeader {
+            visible: root.rawMode
+            text: Tr.tr("Raw JSON")
+        }
+
+        ConnectedRect {
+            Layout.fillWidth: true
+            visible: root.rawMode
+            first: true
+            last: true
+            implicitHeight: rawCol.implicitHeight + Tokens.padding.medium * 2
+
+            ColumnLayout {
+                id: rawCol
+                anchors.fill: parent
+                anchors.margins: Tokens.padding.medium
+                spacing: Tokens.spacing.small
+
+                TextArea {
+                    id: rawEditor
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 420
+                    font: Tokens.font.body.small
+                    color: Colours.palette.m3onSurface
+                    placeholderTextColor: Colours.palette.m3onSurfaceVariant
+                    selectionColor: Qt.alpha(Colours.palette.m3primary, 0.4)
+                    selectedTextColor: Colours.palette.m3onSurface
+                    wrapMode: TextEdit.NoWrap
+                    selectByMouse: true
+                    padding: Tokens.padding.medium
+                    placeholderText: "{}"
+
+                    background: StyledRect {
+                        color: Colours.palette.m3surfaceContainerHigh
+                        radius: Tokens.rounding.medium
+                        border.width: 1
+                        border.color: Colours.palette.m3outlineVariant
                     }
                 }
 
-                StyledRect {
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: Colours.palette.m3outlineVariant
-                }
-
-                JsonObjectEditor {
-                    Layout.fillWidth: true
-                    visible: !root.rawMode
-                        && store.loaded
-                        && store.errorMessage.length === 0
-
-                    value: store.document
-
-                    onValueEdited: nextValue => {
-                        store.updateDocument(nextValue);
-                    }
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    visible: !root.rawMode
-                        && store.loaded
-                        && store.errorMessage.length > 0
-
-                    text: Tr.tr("The configuration could not be parsed. Switch to Raw JSON to inspect or repair it.")
-                    wrapMode: Text.WordWrap
-                    color: Colours.palette.m3error
-                }
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    visible: root.rawMode
-                    spacing: Tokens.spacing.small
-
-                    TextArea {
-                        id: rawEditor
-
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 420
-
-                        font: Tokens.font.body.small
-                        color: Colours.palette.m3onSurface
-                        placeholderTextColor: Colours.palette.m3onSurfaceVariant
-                        selectionColor: Qt.alpha(Colours.palette.m3primary, 0.4)
-                        selectedTextColor: Colours.palette.m3onSurface
-                        wrapMode: TextEdit.NoWrap
-                        selectByMouse: true
-                        padding: Tokens.padding.medium
-                        placeholderText: Tr.tr("Enter a JSON object...")
-
-                        background: StyledRect {
-                            color: Colours.palette.m3surfaceContainer
-                            radius: Tokens.rounding.medium
-                        }
-                    }
-
+                    Item { Layout.fillWidth: true }
                     TextButton {
                         text: Tr.tr("Apply JSON")
-                        enabled: store.loaded
-                            && !store.saving
-                            && !store.conflict
-
-                        onClicked: store.applyRaw(rawEditor.text)
+                        type: TextButton.Filled
+                        enabled: root.store.loaded && !root.store.saving
+                        onClicked: root.store.applyRawJson(rawEditor.text)
                     }
-                }
-
-                StyledText {
-                    Layout.fillWidth: true
-                    text: Tr.tr("A .bak backup is created before overwriting an existing configuration. Removing this feature never deletes cli.json.")
-                    wrapMode: Text.WordWrap
-                    color: Colours.palette.m3outline
                 }
             }
         }
     }
 }
-

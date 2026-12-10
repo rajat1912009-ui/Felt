@@ -21,6 +21,7 @@ Item {
 
     Rectangle {
         anchors.fill: parent
+        z: 0
         color: "#99000000"
 
         MouseArea {
@@ -32,6 +33,7 @@ Item {
     StyledRect {
         id: panel
 
+        z: 1
         anchors.centerIn: parent
         width: Math.max(0, Math.min(root.width - 24, 460))
         height: Math.max(0, Math.min(root.height - 24, 620))
@@ -112,7 +114,7 @@ Item {
                             color: Colours.palette.m3onSurface
                         }
                         StyledSwitch {
-                            enabled: root.config.enabled
+                            disabled: !root.config.enabled
                             checked: root.config.enableOllama
                             onToggled: root.config.enableOllama = checked
                         }
@@ -142,7 +144,7 @@ Item {
                             color: Colours.palette.m3onSurface
                         }
                         StyledSwitch {
-                            enabled: root.config.enabled
+                            disabled: !root.config.enabled
                             checked: root.config.enableOpenRouter
                             onToggled: root.config.enableOpenRouter = checked
                         }
@@ -181,7 +183,7 @@ Item {
                             color: Colours.palette.m3onSurface
                         }
                         StyledSwitch {
-                            enabled: root.config.enabled
+                            disabled: !root.config.enabled
                             checked: root.config.enableOpenClaw
                             onToggled: root.config.enableOpenClaw = checked
                         }
@@ -249,7 +251,7 @@ Item {
                             color: Colours.palette.m3onSurface
                         }
                         StyledSwitch {
-                            enabled: root.config.enabled
+                            disabled: !root.config.enabled
                             checked: root.config.enableCelestialMode
                             onToggled: root.config.enableCelestialMode = checked
                         }

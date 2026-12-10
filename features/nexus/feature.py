@@ -9,7 +9,7 @@ PAYLOAD_ROOT = Path(__file__).resolve().parent / "payload"
 
 PLUGIN_META = {
     "name": "Nexus extensions",
-    "version": "0.1.0",
+    "version": "0.1.2",
     "description": "Monitor targeting, Felt plugin controls, PiP management, and Game Mode settings in Nexus.",
     "requires_build": False,
     "config_paths": ["~/.config/caelestia/felt-nexus.json"],

@@ -167,6 +167,18 @@ def _install_all_plugins(
             print("\nNote: One or more plugins modify C++ sources. Run `uriel build` to recompile.")
 
 
+def _remove_all_plugins(paths: dict[str, Path]) -> None:
+    """Remove all installed plugins from `paths['workspace']`."""
+    installed = [p for p in list_plugins(paths) if p.installed]
+    if not installed:
+        print("No installed plugins to remove.")
+        return
+
+    print("\n=== Removing Plugins ===")
+    for p in reversed(installed):
+        remove_plugin(p.id, paths)
+        print(f"  -> Removed: {p.id} (user config preserved)")
+
 # ---------------------------------------------------------------------------
 # Command Handlers
 # ---------------------------------------------------------------------------
@@ -345,6 +357,10 @@ def cmd_plugin_action(args: argparse.Namespace) -> int:
         print(f"Plugin verified: {fid}")
 
     elif action == "remove":
+        if fid is None:
+            _remove_all_plugins(paths)
+            return 0
+
         remove_plugin(fid, paths)
         print(f"Removed plugin: {fid} (user config preserved)")
 
@@ -493,32 +509,34 @@ def _register_plugin_cmd(sub: Any) -> None:
     _add_ws_arg(p_list)
     p_list.set_defaults(handler=cmd_plugin_list)
 
+    help_map = {
+        "install": "Install or update one plugin, or all discovered plugins if no name is given",
+        "remove": "Remove one plugin, or all installed plugins if no name is given",
+    }
+
     for act in ("install", "verify", "remove", "enable", "disable"):
-        p = plug_sub.add_parser(
-            act,
-            help=(
-                "Install or update one plugin, or all discovered plugins if no name is given"
-                if act == "install"
-                else f"{act.capitalize()} a plugin"
-            ),
-        )
-        if act == "install":
+        p = plug_sub.add_parser(act, help=help_map.get(act, f"{act.capitalize()} a plugin"))
+        if act in ("install", "remove"):
             p.add_argument(
                 "name",
                 nargs="?",
                 default=None,
-                help="Plugin identifier (omit to install/update all discovered plugins)",
+                help=(
+                    "Plugin identifier (omit to install/update all discovered plugins)"
+                    if act == "install"
+                    else "Plugin identifier (omit to remove all installed plugins)"
+                ),
             )
-            p.add_argument(
-                "--build",
-                action="store_true",
-                help="Automatically rebuild C++ plugins if required",
-            )
+            if act == "install":
+                p.add_argument(
+                    "--build",
+                    action="store_true",
+                    help="Automatically rebuild C++ plugins if required",
+                )
         else:
             p.add_argument("name", help="Plugin identifier (e.g. shimeji)")
         _add_ws_arg(p)
         p.set_defaults(handler=cmd_plugin_action)
-
 
 def _register_misc_cmds(sub: Any) -> None:
     p_build = sub.add_parser("build", help="Compile Caelestia C++ plugins in workspace")

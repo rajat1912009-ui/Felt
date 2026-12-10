@@ -17,6 +17,7 @@ from uriel.core.plugins import (
     install_plugin,
     list_plugins,
     remove_plugin,
+    update_plugin,
     verify_plugin,
 )
 from uriel.core.preflight import run_preflight
@@ -295,6 +296,15 @@ def cmd_plugin_action(args: argparse.Namespace) -> int:
     action = args.plugin_command
 
     if action == "install":
+    existing = next(
+        (plugin for plugin in list_plugins(paths) if plugin.id == fid),
+        None,
+    )
+
+    if existing and existing.installed:
+        info = update_plugin(fid, paths)
+        print(f"Updated plugin: {info.id} ({info.version})")
+    else:
         info = install_plugin(fid, paths)
         print(f"Installed plugin: {info.id} ({info.version})")
         if info.requires_build:

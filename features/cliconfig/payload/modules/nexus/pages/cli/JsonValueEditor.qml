@@ -1,5 +1,4 @@
 
-
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -91,17 +90,44 @@ ColumnLayout {
         }
     }
 
-    JsonObjectEditor {
+    Loader {
+        id: objectEditorLoader
+
         Layout.fillWidth: true
-        visible: root.valueType === "object"
-        value: root.valueType === "object" ? root.value : ({})
-        onValueEdited: nextValue => root.valueEdited(nextValue)
+        active: root.valueType === "object"
+        source: Qt.resolvedUrl("JsonObjectEditor.qml")
+
+        onLoaded: {
+            item.value = Qt.binding(() => root.value);
+        }
     }
 
-    JsonArrayEditor {
+    Connections {
+        target: objectEditorLoader.item
+
+        function onValueEdited(nextValue): void {
+            root.valueEdited(nextValue);
+        }
+    }
+
+    Loader {
+        id: arrayEditorLoader
+
         Layout.fillWidth: true
-        visible: root.valueType === "array"
-        value: root.valueType === "array" ? root.value : []
-        onValueEdited: nextValue => root.valueEdited(nextValue)
+        active: root.valueType === "array"
+        source: Qt.resolvedUrl("JsonArrayEditor.qml")
+
+        onLoaded: {
+            item.value = Qt.binding(() => root.value);
+        }
+    }
+
+    Connections {
+        target: arrayEditorLoader.item
+
+        function onValueEdited(nextValue): void {
+            root.valueEdited(nextValue);
+        }
     }
 }
+

@@ -22,8 +22,6 @@ QtObject {
     property bool saving: false
     property string pendingText: ""
 
-    signal documentChanged()
-
     function parseDocument(source: string): var {
         const parsed = JSON.parse(source);
 
@@ -50,7 +48,6 @@ QtObject {
             conflict = false;
             errorMessage = "";
             statusText = "Configuration loaded.";
-            documentChanged();
         } catch (error) {
             loaded = true;
             exists = true;
@@ -74,7 +71,6 @@ QtObject {
         dirty = true;
         errorMessage = "";
         statusText = "Unsaved changes.";
-        documentChanged();
     }
 
     function applyRaw(source: string): bool {
@@ -86,7 +82,6 @@ QtObject {
             conflict = false;
             errorMessage = "";
             statusText = "Raw JSON applied. Save to write the file.";
-            documentChanged();
             return true;
         } catch (error) {
             errorMessage = `Invalid JSON: ${error}`;
@@ -161,7 +156,6 @@ QtObject {
                 root.conflict = false;
                 root.errorMessage = "";
                 root.statusText = "No cli.json exists yet. Save to create it.";
-                root.documentChanged();
                 return;
             }
 

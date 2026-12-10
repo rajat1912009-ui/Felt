@@ -11,7 +11,7 @@ PAYLOAD_ROOT = Path(__file__).resolve().parent / "payload"
 
 PLUGIN_META = {
     "name": "CLI Configuration",
-    "version": "0.1.0",
+    "version": "0.0.0",
     "description": "Edit Caelestia CLI configuration from Nexus.",
     "requires_build": False,
     "config_paths": [],

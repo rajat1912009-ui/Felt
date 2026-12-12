@@ -48,7 +48,7 @@ EXTENSION_COMPONENTS_BLOCK = """            // Declare additional dashboard tab 
 """
 
 
-def validate_upstream(workspace: Path) -> None:
+def validate(workspace: Path) -> None:
     """
     Validate the upstream dashboard tab-registration interface.
 
@@ -104,12 +104,13 @@ def validate_upstream(workspace: Path) -> None:
         )
 
 
-def stage(context: IntegrationContext) -> None:
+def stage(context: IntegrationContext, workspace: Path) -> None:
     """
     Stage the dashboard tab-registration extension points.
 
     Args:
         context: Active dashboard IntegrationContext transaction.
+        workspace: Selected Caelestia checkout. Already validated.
 
     Returns:
         None.

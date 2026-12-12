@@ -42,7 +42,7 @@ CACHE_STATE_BLOCK = """    property bool hasOpened: false
 """
 
 
-def validate_upstream(workspace: Path) -> None:
+def validate(workspace: Path) -> None:
     """
     Validate the upstream Wrapper.qml interface.
 
@@ -75,12 +75,13 @@ def validate_upstream(workspace: Path) -> None:
     )
 
 
-def stage(context: IntegrationContext) -> None:
+def stage(context: IntegrationContext, workspace: Path) -> None:
     """
     Stage dashboard-level lazy caching.
 
     Args:
         context: Active dashboard IntegrationContext transaction.
+        workspace: Selected Caelestia checkout. Already validated.
 
     Returns:
         None.

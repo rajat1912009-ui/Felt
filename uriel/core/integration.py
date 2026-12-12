@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import fcntl
@@ -8,7 +7,6 @@ import os
 import re
 import shutil
 import uuid
-
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Sequence
@@ -36,11 +34,10 @@ class IntegrationContext:
     Stage and manage one feature's contributions to an assembled workspace.
 
     Ownership model:
-      - `add_file()` / `add_bytes()`   -> Exclusive file (owned by one feature).
-      - `ensure_shared_file()`         -> Shared territory (created if absent,
-                                          ref-counted across features, accepts blocks).
-      - `add_block()`                  -> Marked contribution inside any upstream
-                                          or shared_file target.
+    - add_file() / add_bytes()   -> Exclusive file (owned by one feature).
+    - ensure_shared_file()       -> Shared territory (created if absent, ref-counted across features, accepts blocks).
+    - add_block()                -> Marked contribution inside any upstream or shared_file target.
+    - replace_text()             -> Exact, reversible fragment replacement inside an existing file.
     """
 
     def __init__(
@@ -51,32 +48,27 @@ class IntegrationContext:
         state_home: str | Path | None = None,
     ) -> None:
         if not _FEATURE_RE.fullmatch(feature):
-            raise IntegrationError(
-                f"Invalid feature identifier: {feature!r}"
-            )
+            raise IntegrationError(f"Invalid feature identifier: {feature!r}")
 
         self.target = Path(target).expanduser().resolve(strict=True)
 
         if not self.target.is_dir():
-            raise IntegrationError(
-                f"Workspace is not a directory: {self.target}"
-            )
+            raise IntegrationError(f"Workspace is not a directory: {self.target}")
 
         self.feature = feature
 
         if state_home is None:
-            state_home = (
-                os.environ.get("XDG_STATE_HOME")
-                or Path.home() / ".local" / "state"
+            resolved_state_home = Path(
+                os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")
             )
+        else:
+            resolved_state_home = Path(state_home)
 
-        state_home = Path(state_home).expanduser()
+        self.state_home = resolved_state_home.expanduser()
 
-        target_id = hashlib.sha256(
-            str(self.target).encode("utf-8")
-        ).hexdigest()[:24]
+        target_id = hashlib.sha256(str(self.target).encode("utf-8")).hexdigest()[:24]
 
-        self.state_dir = state_home / "uriel" / "targets" / target_id
+        self.state_dir = self.state_home / "uriel" / "targets" / target_id
         self.ledger_path = self.state_dir / "ledger.json"
         self.transactions_dir = self.state_dir / "transactions"
         self.lock_path = self.state_dir / "lock"
@@ -85,132 +77,27 @@ class IntegrationContext:
         self._staged: dict[str, bytes | None] = {}
         self._staged_modes: dict[str, int] = {}
         self._originals: dict[str, tuple[bool, bytes, int]] = {}
+        self._original_times: dict[str, tuple[int, int] | None] = {}
         self._entries: list[dict] = []
         self._entry_ids: set[str] = set()
         self._exclusive_file_paths: set[str] = set()
+        self._staged_replacements: dict[str, list[tuple[int, int, str, str]]] = {}
 
     # ------------------------------------------------------------------
-    # Public feature API
+    # Staging API
     # ------------------------------------------------------------------
-
-    def add_block(
-        self,
-        relative_path: str | Path,
-        *,
-        key: str,
-        anchor: str | Sequence[str],
-        body: str,
-        position: str = "after",
-        comment: str = "//",
-        regex: bool = False,
-    ) -> None:
-        """
-        Stage a uniquely marked, independently removable text block.
-
-        `anchor` may be a single string or an ordered sequence of fallback
-        anchors (first one that matches exactly once wins). Set `regex=True`
-        to match structural regex patterns instead of literal text.
-        """
-        if not _KEY_RE.fullmatch(key):
-            raise IntegrationError(f"Invalid block key: {key!r}")
-
-        if position not in {"before", "after"}:
-            raise IntegrationError("position must be 'before' or 'after'.")
-
-        anchors = [anchor] if isinstance(anchor, str) else list(anchor)
-        if not anchors or any(not isinstance(a, str) or not a for a in anchors):
-            raise IntegrationError("Block anchor(s) cannot be empty.")
-
-        if not isinstance(body, str) or not body.strip():
-            raise IntegrationError("Block body cannot be empty.")
-
-        if not comment or "\n" in comment or "\r" in comment:
-            raise IntegrationError("Invalid comment prefix.")
-
-        relative = self._relative(relative_path)
-
-        if relative in self._exclusive_file_paths:
-            raise IntegrationError(
-                f"Cannot add a block to an exclusively owned staged file: "
-                f"{relative}"
-            )
-
-        current = self._working_bytes(relative)
-
-        try:
-            text = current.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise IntegrationError(
-                f"Cannot insert a text block into non-UTF-8 file: {relative}"
-            ) from exc
-
-        start = f"{comment} >>> URIEL:{self.feature}:{key} >>>"
-        end = f"{comment} <<< URIEL:{self.feature}:{key} <<<"
-
-        if start in text or end in text:
-            raise IntegrationError(
-                f"Block markers already exist in {relative}: {key}"
-            )
-
-        anchor_start, anchor_end = self._locate_anchor(
-            text, anchors, relative, regex=regex
-        )
-
-        newline = "\r\n" if "\r\n" in text else "\n"
-        clean_body = body.rstrip("\r\n")
-        block = newline.join((start, clean_body, end)) + newline
-
-        if position == "after":
-            if text[:anchor_end].endswith(("\n", "\r")):
-                insertion_point = anchor_end
-            elif text[anchor_end:].startswith("\r\n"):
-                insertion_point = anchor_end + 2
-            elif text[anchor_end:].startswith("\n"):
-                insertion_point = anchor_end + 1
-            else:
-                next_newline = text.find("\n", anchor_end)
-                insertion_point = len(text) if next_newline == -1 else next_newline + 1
-
-            prefix = ""
-            if (
-                insertion_point > 0
-                and not text[:insertion_point].endswith(("\n", "\r"))
-            ):
-                prefix = newline
-
-            updated = (
-                text[:insertion_point]
-                + prefix
-                + block
-                + text[insertion_point:]
-            )
-        else:
-            line_start = text.rfind("\n", 0, anchor_start) + 1
-            updated = text[:line_start] + block + text[line_start:]
-
-        self._staged[relative] = updated.encode("utf-8")
-
-        self._add_entry({
-            "id": f"{self.feature}:block:{key}",
-            "feature": self.feature,
-            "path": relative,
-            "kind": "block",
-            "start": start,
-            "end": end,
-            "sha256": sha256(block.encode("utf-8")),
-        })
 
     def add_file(
         self,
         source: str | Path,
         relative_path: str | Path,
     ) -> None:
-        """Stage a new, exclusively feature-owned file copied from a payload."""
+        """Stage a feature-exclusive file from disk."""
         source_path = Path(source)
 
         if source_path.is_symlink() or not source_path.is_file():
             raise IntegrationError(
-                f"Feature payload must be a regular file: {source_path}"
+                f"Payload source must be a regular file: {source_path}"
             )
 
         data = source_path.read_bytes()
@@ -224,7 +111,7 @@ class IntegrationContext:
         *,
         mode: int = 0o644,
     ) -> None:
-        """Stage a new, exclusively feature-owned file."""
+        """Stage a feature-exclusive file from raw bytes."""
         if not isinstance(data, bytes):
             raise IntegrationError("add_bytes() expects bytes.")
 
@@ -313,12 +200,200 @@ class IntegrationContext:
             "sha256": sha256(data),
         })
 
+    def add_block(
+        self,
+        relative_path: str | Path,
+        *,
+        key: str,
+        anchor: str | Sequence[str],
+        body: str,
+        position: str = "after",
+        comment: str = "//",
+        regex: bool = False,
+    ) -> None:
+        """Stage a uniquely marked, independently removable text block."""
+        if not _KEY_RE.fullmatch(key):
+            raise IntegrationError(f"Invalid block key: {key!r}")
+
+        if position not in {"before", "after"}:
+            raise IntegrationError(
+                f"position must be 'before' or 'after', got {position!r}"
+            )
+
+        if not isinstance(body, str) or not body:
+            raise IntegrationError("Block body must be a non-empty string.")
+
+        if not isinstance(comment, str) or not comment or "\n" in comment or "\r" in comment:
+            raise IntegrationError(f"Invalid comment prefix: {comment!r}")
+
+        anchors = [anchor] if isinstance(anchor, str) else list(anchor)
+        if not anchors or not all(isinstance(a, str) and a for a in anchors):
+            raise IntegrationError("Anchor must be a non-empty string or sequence of strings.")
+
+        relative = self._relative(relative_path)
+
+        if relative in self._exclusive_file_paths:
+            raise IntegrationError(
+                f"Cannot insert a block into a staged exclusive file: {relative}"
+            )
+
+        working_bytes = self._working_bytes(relative)
+        try:
+            text = working_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise IntegrationError(f"Target file is not valid UTF-8: {relative}") from exc
+
+        start_marker = f"{comment} >>> URIEL:{self.feature}:{key} >>>"
+        end_marker = f"{comment} <<< URIEL:{self.feature}:{key} <<<"
+
+        if start_marker in text or end_marker in text:
+            raise IntegrationError(
+                f"Managed block markers already exist in {relative}: {key}"
+            )
+
+        anchor_start, anchor_end = self._locate_anchor(
+            text, anchors, relative, regex=regex
+        )
+
+        normalized_body = body if body.endswith("\n") else f"{body}\n"
+        block = f"{start_marker}\n{normalized_body}{end_marker}\n"
+
+        if position == "before":
+            line_start = text.rfind("\n", 0, anchor_start)
+            insertion_point = 0 if line_start == -1 else line_start + 1
+            updated = text[:insertion_point] + block + text[insertion_point:]
+        else:
+            if text[:anchor_end].endswith(("\n", "\r")):
+                insertion_point = anchor_end
+            elif text[anchor_end:].startswith("\r\n"):
+                insertion_point = anchor_end + 2
+            elif text[anchor_end:].startswith("\n"):
+                insertion_point = anchor_end + 1
+            else:
+                next_newline = text.find("\n", anchor_end)
+                if next_newline == -1:
+                    insertion_point = len(text)
+                    block = f"\n{block}"
+                else:
+                    insertion_point = next_newline + 1
+            updated = text[:insertion_point] + block + text[insertion_point:]
+
+        self._staged[relative] = updated.encode("utf-8")
+        self._add_entry({
+            "id": f"{self.feature}:block:{relative}:{key}",
+            "feature": self.feature,
+            "path": relative,
+            "kind": "block",
+            "start": start_marker,
+            "end": end_marker,
+            "sha256": sha256(block.lstrip("\n").encode("utf-8")),
+        })
+
+    def replace_text(
+        self,
+        relative_path: str | Path,
+        *,
+        key: str,
+        before: str,
+        after: str,
+    ) -> None:
+        """
+        Stage a transactional, reversible exact-fragment replacement.
+
+        Requirements:
+        - `before` must match exactly once in the working file.
+        - `after` must be non-empty and unique in the resulting file so
+          verification and removal remain unambiguous.
+        - Must not overlap any other staged or committed replacement/block.
+        """
+        if not _KEY_RE.fullmatch(key):
+            raise IntegrationError(f"Invalid replacement key: {key!r}")
+
+        if not isinstance(before, str) or not before:
+            raise IntegrationError(
+                "Replacement 'before' fragment must be a non-empty string."
+            )
+
+        if not isinstance(after, str) or not after:
+            raise IntegrationError(
+                "Replacement 'after' fragment must be a non-empty string; "
+                "include surrounding context if deleting a sub-expression."
+            )
+
+        if before == after:
+            raise IntegrationError(
+                f"Replacement 'before' and 'after' are identical for key {key!r}."
+            )
+
+        relative = self._relative(relative_path)
+
+        if relative in self._exclusive_file_paths:
+            raise IntegrationError(
+                f"Cannot apply replace_text to a staged exclusive file: {relative}"
+            )
+
+        working_bytes = self._working_bytes(relative)
+        try:
+            text = working_bytes.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise IntegrationError(f"Target file is not valid UTF-8: {relative}") from exc
+
+        match_count = text.count(before)
+        if match_count != 1:
+            raise IntegrationError(
+                f"Expected exactly one match for replacement {key!r} in {relative}; "
+                f"found {match_count}."
+            )
+
+        start = text.index(before)
+        end = start + len(before)
+
+        # Reject overlap with any replacement already staged in this context.
+        spans = self._staged_replacements.setdefault(relative, [])
+        for existing_start, existing_end, _, _ in spans:
+            if start < existing_end and existing_start < end:
+                raise IntegrationError(
+                    f"Overlapping replacement {key!r} in {relative}."
+                )
+
+        updated = text[:start] + after + text[end:]
+
+        if updated.count(after) != 1:
+            raise IntegrationError(
+                f"Replacement 'after' fragment for {key!r} in {relative} is not unique "
+                f"(found {updated.count(after)} matches); include more surrounding context."
+            )
+
+        # Shift previously recorded spans that lie after this edit, then record ours.
+        delta = len(after) - len(before)
+        shifted: list[tuple[int, int, str, str]] = []
+        for s, e, old_b, old_a in spans:
+            if s >= end:
+                shifted.append((s + delta, e + delta, old_b, old_a))
+            else:
+                shifted.append((s, e, old_b, old_a))
+        shifted.append((start, start + len(after), before, after))
+        self._staged_replacements[relative] = shifted
+
+        self._staged[relative] = updated.encode("utf-8")
+        self._add_entry({
+            "id": f"{self.feature}:replace:{relative}:{key}",
+            "feature": self.feature,
+            "path": relative,
+            "kind": "replace",
+            "before": before,
+            "after": after,
+            "sha256": sha256(after.encode("utf-8")),
+        })
+
+    # ------------------------------------------------------------------
+    # Lifecycle API
+    # ------------------------------------------------------------------
+
     def install(self) -> None:
         """Apply all staged contributions as one atomic transaction."""
         if not self._entries:
-            raise IntegrationError(
-                "Nothing has been staged for installation."
-            )
+            raise IntegrationError("Nothing has been staged for installation.")
 
         with self._lock():
             self._recover_locked()
@@ -335,8 +410,7 @@ class IntegrationContext:
             collisions = self._entry_ids & existing_ids
             if collisions:
                 raise IntegrationError(
-                    "Contribution ID collision: "
-                    + ", ".join(sorted(collisions))
+                    "Contribution ID collision: " + ", ".join(sorted(collisions))
                 )
 
             # Exclusive files cannot be patched or claimed as shared by another feature.
@@ -348,13 +422,15 @@ class IntegrationContext:
 
             for item in self._entries:
                 if (
-                    item["kind"] in {"block", "shared_file"}
+                    item["kind"] in {"block", "shared_file", "replace"}
                     and item["path"] in exclusive_files
                 ):
                     raise IntegrationError(
                         "Cannot modify or share another feature's exclusively "
                         f"owned file: {item['path']}"
                     )
+
+            self._check_replacement_overlaps(existing)
 
             operations = self._build_operations()
 
@@ -385,9 +461,7 @@ class IntegrationContext:
             ]
 
             if not entries:
-                raise IntegrationError(
-                    f"Feature is not installed: {self.feature}"
-                )
+                raise IntegrationError(f"Feature is not installed: {self.feature}")
 
             self._verify_entries(entries, context="Integrity verification failed")
 
@@ -410,9 +484,7 @@ class IntegrationContext:
             ]
 
             if not owned:
-                raise IntegrationError(
-                    f"Feature is not installed: {self.feature}"
-                )
+                raise IntegrationError(f"Feature is not installed: {self.feature}")
 
             self._verify_entries(
                 owned, context="Refusing to remove modified contributions"
@@ -421,6 +493,7 @@ class IntegrationContext:
             working: dict[str, bytes | None] = {}
             modes: dict[str, int] = {}
             originals: dict[str, tuple[bool, bytes, int]] = {}
+            times_map: dict[str, tuple[int, int] | None] = {}
 
             for item in owned:
                 relative = item["path"]
@@ -436,11 +509,13 @@ class IntegrationContext:
                 originals[relative] = snapshot
                 working[relative] = snapshot[1]
                 modes[relative] = snapshot[2]
+                times_map[relative] = self._original_times.get(relative)
 
-            # Process blocks first so that if a feature both created a shared_file
-            # and added a block to it, the block is cleanly stripped before deciding
+            # Process blocks and replacements first so that if a feature both created
+            # a shared_file and edited it, edits are cleanly reverted before deciding
             # whether the shared_file itself should be deleted.
             block_items = [i for i in owned if i["kind"] == "block"]
+            replace_items = [i for i in owned if i["kind"] == "replace"]
             file_items = [i for i in owned if i["kind"] in {"file", "shared_file"}]
 
             for item in block_items:
@@ -457,6 +532,27 @@ class IntegrationContext:
 
                 text = self._remove_block(text, item["start"], item["end"])
                 working[relative] = text.encode("utf-8")
+
+            for item in reversed(replace_items):
+                relative = item["path"]
+                current = working[relative]
+                assert current is not None
+
+                try:
+                    text = current.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    raise IntegrationError(
+                        f"Cannot revert replacement in non-UTF-8 file: {relative}"
+                    ) from exc
+
+                if text.count(item["after"]) != 1:
+                    raise IntegrationError(
+                        f"Refusing to revert replacement {item['id']} in {relative}: "
+                        "replacement region is missing or ambiguous."
+                    )
+
+                restored = text.replace(item["after"], item["before"], 1)
+                working[relative] = restored.encode("utf-8")
 
             for item in file_items:
                 relative = item["path"]
@@ -493,6 +589,7 @@ class IntegrationContext:
                     "before_exists": before_exists,
                     "before": before,
                     "before_mode": before_mode,
+                    "before_times": times_map.get(relative),
                     "after_exists": after is not None,
                     "after": after if after is not None else b"",
                     "after_mode": modes[relative],
@@ -528,12 +625,10 @@ class IntegrationContext:
         with self._lock():
             self._recover_locked()
             ledger, _ = self._read_ledger()
-            return sorted({
-                item["feature"] for item in ledger["contributions"]
-            })
+            return sorted({item["feature"] for item in ledger["contributions"]})
 
     # ------------------------------------------------------------------
-    # Anchor resolution
+    # Validation & path helpers
     # ------------------------------------------------------------------
 
     @staticmethod
@@ -570,9 +665,72 @@ class IntegrationContext:
             "tried: " + "; ".join(attempts)
         )
 
-    # ------------------------------------------------------------------
-    # Staging and path safety
-    # ------------------------------------------------------------------
+    def _check_replacement_overlaps(self, existing: list[dict]) -> None:
+        """Ensure staged replacements do not overlap or invalidate committed entries."""
+        staged_by_path: dict[str, list[dict]] = {}
+        for item in self._entries:
+            if item["kind"] == "replace":
+                staged_by_path.setdefault(item["path"], []).append(item)
+
+        for relative, new_items in staged_by_path.items():
+            other_entries = [
+                item
+                for item in existing
+                if item["path"] == relative and item["kind"] in {"block", "replace"}
+            ]
+            if not other_entries:
+                continue
+
+            orig_text = self._originals[relative][1].decode("utf-8")
+            staged_bytes = self._staged[relative]
+            assert staged_bytes is not None
+            final_text = staged_bytes.decode("utf-8")
+
+            for other in other_entries:
+                if other["kind"] == "replace":
+                    if orig_text.count(other["after"]) != 1:
+                        raise IntegrationError(
+                            f"Existing replacement {other['id']} in {relative} is damaged."
+                        )
+                    o_start = orig_text.index(other["after"])
+                    o_end = o_start + len(other["after"])
+                else:
+                    blk = self._extract_block(orig_text, other["start"], other["end"])
+                    o_start = orig_text.index(blk)
+                    o_end = o_start + len(blk)
+
+                for new_item in new_items:
+                    if orig_text.count(new_item["before"]) == 1:
+                        n_start = orig_text.index(new_item["before"])
+                        n_end = n_start + len(new_item["before"])
+                        if n_start < o_end and o_start < n_end:
+                            raise IntegrationError(
+                                f"Replacement {new_item['id']} overlaps existing "
+                                f"contribution {other['id']} in {relative}."
+                            )
+
+                # Confirm the existing contribution still verifies cleanly after our edit.
+                if other["kind"] == "replace":
+                    if final_text.count(other["after"]) != 1:
+                        raise IntegrationError(
+                            f"Staged replacement in {relative} conflicts with "
+                            f"existing replacement {other['id']}."
+                        )
+                else:
+                    try:
+                        blk_after = self._extract_block(
+                            final_text, other["start"], other["end"]
+                        )
+                    except IntegrationError as exc:
+                        raise IntegrationError(
+                            f"Staged replacement in {relative} damaged "
+                            f"existing block {other['id']}."
+                        ) from exc
+                    if sha256(blk_after.encode("utf-8")) != other["sha256"]:
+                        raise IntegrationError(
+                            f"Staged replacement in {relative} modified "
+                            f"existing block {other['id']}."
+                        )
 
     def _add_entry(self, entry: dict) -> None:
         entry_id = entry["id"]
@@ -604,9 +762,7 @@ class IntegrationContext:
         try:
             current.resolve(strict=False).relative_to(self.target)
         except ValueError as exc:
-            raise IntegrationError(
-                f"Path escapes the workspace: {raw}"
-            ) from exc
+            raise IntegrationError(f"Path escapes the workspace: {raw}") from exc
 
         return path.as_posix()
 
@@ -626,7 +782,6 @@ class IntegrationContext:
                 break
             parent = parent.parent
 
-
     def _snapshot(self, relative: str) -> tuple[bool, bytes, int]:
         path = self._target_path(relative)
         if path.is_symlink():
@@ -635,11 +790,13 @@ class IntegrationContext:
         try:
             info = path.stat()
         except FileNotFoundError:
+            self._original_times.setdefault(relative, None)
             return False, b"", 0o644
 
         if not path.is_file():
             raise IntegrationError(f"Target is not a regular file: {relative}")
 
+        self._original_times.setdefault(relative, (info.st_atime_ns, info.st_mtime_ns))
         return True, path.read_bytes(), info.st_mode & 0o777
 
     def _read_target(self, relative: str) -> bytes:
@@ -663,7 +820,7 @@ class IntegrationContext:
         exists, data, _ = self._originals[relative]
         if not exists:
             raise IntegrationError(
-                f"Cannot insert a block into a missing file: {relative}"
+                f"Cannot modify a missing file: {relative}"
             )
         return data
 
@@ -676,15 +833,12 @@ class IntegrationContext:
                 "before_exists": before_exists,
                 "before": before,
                 "before_mode": before_mode,
+                "before_times": self._original_times.get(relative),
                 "after_exists": after is not None,
                 "after": after if after is not None else b"",
                 "after_mode": self._staged_modes.get(relative, before_mode),
             })
         return operations
-
-    # ------------------------------------------------------------------
-    # Block verification and removal
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _extract_block(text: str, start: str, end: str) -> str:
@@ -736,6 +890,28 @@ class IntegrationContext:
             if item["kind"] == "shared_file":
                 # Shared territory files may contain blocks from other features,
                 # so we verify presence rather than full-file hash.
+                continue
+
+            if item["kind"] == "replace":
+                try:
+                    text = current.decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    errors.append(f"{relative}: {exc}")
+                    continue
+
+                if sha256(item["after"].encode("utf-8")) != item["sha256"]:
+                    errors.append(f"{relative}: ledger hash mismatch for {item['id']}")
+                    continue
+
+                count = text.count(item["after"])
+                if count == 0:
+                    errors.append(
+                        f"{relative}: managed replacement was modified or removed ({item['id']})"
+                    )
+                elif count > 1:
+                    errors.append(
+                        f"{relative}: managed replacement is ambiguous ({count} matches for {item['id']})"
+                    )
                 continue
 
             try:
@@ -849,6 +1025,7 @@ class IntegrationContext:
                         operation["after_mode"],
                     )
 
+                before_times = operation.get("before_times")
                 journal_operations.append({
                     "path": operation["path"],
                     "before_exists": operation["before_exists"],
@@ -858,6 +1035,7 @@ class IntegrationContext:
                         else None
                     ),
                     "before_mode": operation["before_mode"],
+                    "before_times": list(before_times) if before_times else None,
                     "before_blob": before_name if operation["before_exists"] else None,
                     "after_exists": operation["after_exists"],
                     "after_sha256": (
@@ -1068,7 +1246,13 @@ class IntegrationContext:
         for path, operation, before_data in validated:
             if operation["before_exists"]:
                 assert before_data is not None
-                atomic_write(path, before_data, operation["before_mode"])
+                before_times = operation.get("before_times")
+                atomic_write(
+                    path,
+                    before_data,
+                    operation["before_mode"],
+                    times=tuple(before_times) if before_times else None,
+                )
             else:
                 path.unlink(missing_ok=True)
                 self._prune_empty_parents(path)

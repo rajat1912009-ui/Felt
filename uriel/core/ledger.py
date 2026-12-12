@@ -9,7 +9,7 @@ from typing import Any
 
 
 SCHEMA_VERSION = 1
-VALID_KINDS = {"block", "file", "shared_file"}
+VALID_KINDS = {"block", "file", "shared_file", "replace"}
 
 
 class LedgerError(RuntimeError):
@@ -101,11 +101,19 @@ def validate_ledger(ledger: Any) -> None:
             if not isinstance(item.get("end"), str):
                 raise LedgerError("Block contribution has no end marker.")
 
+        if item["kind"] == "replace":
+            if not isinstance(item.get("before"), str) or not item["before"]:
+                raise LedgerError("Replace contribution has no non-empty 'before' fragment.")
+
+            if not isinstance(item.get("after"), str) or not item["after"]:
+                raise LedgerError("Replace contribution has no non-empty 'after' fragment.")
+
 
 def atomic_write(
     path: Path,
     data: bytes,
     mode: int | None = None,
+    times: tuple[int, int] | None = None,
 ) -> None:
     """
     Replace a file atomically.
@@ -136,6 +144,9 @@ def atomic_write(
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+
+        if times is not None:
+            os.utime(temporary, ns=times)
 
         os.replace(temporary, path)
 

@@ -137,6 +137,142 @@ def _test_tamper_detection_blocks_removal(tmp: Path) -> None:
         failed = True
     _assert(failed, "remove() should have refused to delete a tampered block")
 
+# Replace functions
+def _test_replace_text_lifecycle_and_multiple(tmp: Path) -> None:
+    ws = tmp / "ws"
+    state = tmp / "state"
+    ws.mkdir()
+    target = ws / "modules/dashboard/Wrapper.qml"
+    target.parent.mkdir(parents=True)
+    original = (
+        "Loader {\n"
+        "    active: visibilities.dashboard\n"
+        "    property int closeDelay: 0\n"
+        "}\n"
+    )
+    target.write_text(original, "utf-8")
+    target.chmod(0o640)
+
+    # Two non-overlapping replacements in the same file
+    ctx = IntegrationContext(ws, "dashboard", state_home=state)
+    ctx.replace_text(
+        "modules/dashboard/Wrapper.qml",
+        key="dashboard.keep-alive",
+        before="    active: visibilities.dashboard\n",
+        after="    active: root.initialized || visibilities.dashboard\n",
+    )
+    ctx.replace_text(
+        "modules/dashboard/Wrapper.qml",
+        key="dashboard.close-delay",
+        before="    property int closeDelay: 0\n",
+        after="    property int closeDelay: 250\n",
+    )
+    ctx.install()
+
+    patched = target.read_text("utf-8")
+    _assert("root.initialized || visibilities.dashboard" in patched, "First replacement missing")
+    _assert("closeDelay: 250" in patched, "Second replacement missing")
+    _assert((target.stat().st_mode & 0o777) == 0o640, "File permissions were not preserved")
+
+    IntegrationContext(ws, "dashboard", state_home=state).verify()
+    IntegrationContext(ws, "dashboard", state_home=state).remove()
+
+    _assert(target.read_text("utf-8") == original, "Original file content was not restored")
+    _assert((target.stat().st_mode & 0o777) == 0o640, "Permissions changed after removal")
+
+
+def _test_replace_text_ambiguous_and_missing(tmp: Path) -> None:
+    ws = tmp / "ws"
+    state = tmp / "state"
+    ws.mkdir()
+    (ws / "test.qml").write_text("Item { x: 1 }\nItem { x: 1 }\n", "utf-8")
+
+    # Missing match
+    ctx = IntegrationContext(ws, "ambig", state_home=state)
+    failed = False
+    try:
+        ctx.replace_text("test.qml", key="k1", before="missing", after="present")
+    except IntegrationError:
+        failed = True
+    _assert(failed, "Missing 'before' fragment should fail")
+
+    # Ambiguous match (2 occurrences)
+    failed = False
+    try:
+        ctx.replace_text("test.qml", key="k2", before="x: 1", after="x: 2")
+    except IntegrationError:
+        failed = True
+    _assert(failed, "Ambiguous 'before' fragment should fail")
+
+
+def _test_replace_text_overlaps_rejected(tmp: Path) -> None:
+    ws = tmp / "ws"
+    state = tmp / "state"
+    ws.mkdir()
+    (ws / "file.qml").write_text("alpha beta gamma delta\n", "utf-8")
+
+    # 1. Intra-feature overlap
+    ctx = IntegrationContext(ws, "feat-a", state_home=state)
+    ctx.replace_text("file.qml", key="r1", before="alpha beta", after="ALPHA BETA")
+    failed = False
+    try:
+        ctx.replace_text("file.qml", key="r2", before="BETA gamma", after="BETA GAMMA")
+    except IntegrationError:
+        failed = True
+    _assert(failed, "Overlapping intra-feature replacement should fail")
+    ctx.install()
+
+    # 2. Cross-feature overlap against committed replacement
+    ctx_b = IntegrationContext(ws, "feat-b", state_home=state)
+    ctx_b.replace_text("file.qml", key="r3", before="BETA gamma", after="OTHER")
+    failed = False
+    try:
+        ctx_b.install()
+    except IntegrationError:
+        failed = True
+    _assert(failed, "Overlapping cross-feature replacement should fail")
+
+    # 3. Cross-feature non-overlapping replacement succeeds and removes independently
+    ctx_c = IntegrationContext(ws, "feat-c", state_home=state)
+    ctx_c.replace_text("file.qml", key="r4", before="delta", after="DELTA")
+    ctx_c.install()
+
+    IntegrationContext(ws, "feat-a", state_home=state).remove()
+    _assert((ws / "file.qml").read_text("utf-8") == "alpha beta gamma DELTA\n", "feat-a removal clobbered feat-c")
+    IntegrationContext(ws, "feat-c", state_home=state).verify()
+    IntegrationContext(ws, "feat-c", state_home=state).remove()
+    _assert((ws / "file.qml").read_text("utf-8") == "alpha beta gamma delta\n", "File not fully restored")
+
+
+def _test_replace_text_external_modification(tmp: Path) -> None:
+    ws = tmp / "ws"
+    state = tmp / "state"
+    ws.mkdir()
+    target = ws / "Interactions.qml"
+    target.write_text("Timer { interval: 0 }\n", "utf-8")
+
+    ctx = IntegrationContext(ws, "dash-hover", state_home=state)
+    ctx.replace_text("Interactions.qml", key="hover-grace", before="interval: 0", after="interval: 300")
+    ctx.install()
+
+    # Externally modify the managed replacement
+    target.write_text("Timer { interval: 500 }\n", "utf-8")
+
+    verify_failed = False
+    try:
+        IntegrationContext(ws, "dash-hover", state_home=state).verify()
+    except IntegrationError:
+        verify_failed = True
+    _assert(verify_failed, "verify() should detect modified replacement")
+
+    remove_failed = False
+    try:
+        IntegrationContext(ws, "dash-hover", state_home=state).remove()
+    except IntegrationError:
+        remove_failed = True
+    _assert(remove_failed, "remove() should refuse to overwrite externally modified replacement")
+    _assert(target.read_text("utf-8") == "Timer { interval: 500 }\n", "External edit was overwritten")
+
 
 def run_engine_tests() -> bool:
     """Run all isolated core-engine tests in a temporary directory."""
@@ -145,6 +281,10 @@ def run_engine_tests() -> bool:
         ("shared_territory_coownership", _test_shared_territory),
         ("fallback_and_regex_anchors", _test_fallback_and_regex_anchors),
         ("tamper_detection", _test_tamper_detection_blocks_removal),
+        ("replace_text_lifecycle_and_multiple", _test_replace_text_lifecycle_and_multiple),
+        ("replace_text_ambiguous_and_missing", _test_replace_text_ambiguous_and_missing),
+        ("replace_text_overlaps_rejected", _test_replace_text_overlaps_rejected),
+        ("replace_text_external_modification", _test_replace_text_external_modification),
     ]
 
     print("=== Uriel Engine Self-Tests ===")
@@ -160,7 +300,6 @@ def run_engine_tests() -> bool:
 
     print(f"\nResult: {passed}/{len(tests)} engine tests passed.")
     return passed == len(tests)
-
 
 def run_live_workspace_test(
     workspace_name: str,

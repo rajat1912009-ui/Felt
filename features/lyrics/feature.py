@@ -9,7 +9,7 @@ PAYLOAD_ROOT = Path(__file__).resolve().parent / "payload"
 
 PLUGIN_META = {
     "name": "Embedded lyrics",
-    "version": "0.0.0",
+    "version": "0.1.0",
     "description": "Adds embedded local-audio lyrics to Caelestia's shared Lyrics service.",
     "requires_build": True,
     "config_paths": [],

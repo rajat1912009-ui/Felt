@@ -1,5 +1,5 @@
 from __future__ import annotations
-
+from .nexus import cleanup_background_shell_if_unused
 import importlib
 import json
 import tomllib
@@ -245,6 +245,7 @@ def verify_plugin(
     IntegrationContext(workspace, feature_id, state_home=state_home).verify()
 
 
+
 def remove_plugin(
     feature_id: str,
     paths: dict[str, Path],
@@ -254,27 +255,28 @@ def remove_plugin(
     workspace = paths["workspace"]
     state_home = paths["state"]
 
-    removed_by_module = False
-    try:
-        feature_dir = resolve_feature_dir(feature_id, sources)
-        if _load_manifest(feature_dir) is None:
-            module = _load_python_module(feature_id)
-            action = getattr(module, "remove", None)
-            if callable(action):
-                action(workspace, state_home=state_home)
-                removed_by_module = True
-    except FileNotFoundError:
-        pass
+    ctx = IntegrationContext(workspace, feature_id, state_home=state_home)
+    if feature_id in ctx.list_installed_features():
+        removed_by_module = False
+        try:
+            feature_dir = resolve_feature_dir(feature_id, sources)
+            if _load_manifest(feature_dir) is None:
+                module = _load_python_module(feature_id)
+                action = getattr(module, "remove", None)
+                if callable(action):
+                    action(workspace, state_home=state_home)
+                    removed_by_module = True
+        except FileNotFoundError:
+            pass
 
-    if not removed_by_module:
-        ctx = IntegrationContext(workspace, feature_id, state_home=state_home)
-        if feature_id in ctx.list_installed_features():
+        if not removed_by_module:
             ctx.remove()
+
+    cleanup_background_shell_if_unused(workspace, state_home=state_home)
 
     state = _read_plugins_state(paths["plugins_state"])
     state["plugins"].pop(feature_id, None)
     _write_plugins_state(paths["plugins_state"], state)
-
 
 def disable_plugin(
     feature_id: str,
@@ -289,13 +291,17 @@ def disable_plugin(
     if not state["plugins"][feature_id].get("enabled", False):
         return
 
-    ctx = IntegrationContext(paths["workspace"], feature_id, state_home=paths["state"])
+    workspace = paths["workspace"]
+    state_home = paths["state"]
+
+    ctx = IntegrationContext(workspace, feature_id, state_home=state_home)
     if feature_id in ctx.list_installed_features():
         ctx.remove()
 
+    cleanup_background_shell_if_unused(workspace, state_home=state_home)
+
     state["plugins"][feature_id]["enabled"] = False
     _write_plugins_state(paths["plugins_state"], state)
-
 
 def enable_plugin(
     feature_id: str,

@@ -85,6 +85,31 @@ def _ensure_background_shell(workspace: Path, *, state_home: Path | None = None)
 
     shell_ctx.install()
 
+def cleanup_background_shell_if_unused(
+    workspace: Path,
+    *,
+    state_home: Path | None = None,
+) -> bool:
+    """Remove the internal 'nexus-background' shell once no plugins use it."""
+    ctx = IntegrationContext(workspace, _SHELL_FEATURE_ID, state_home=state_home)
+    with ctx._lock():
+        ctx._recover_locked()
+        ledger, _ = ctx._read_ledger()
+        contribs = ledger["contributions"]
+
+    if not any(c["feature"] == _SHELL_FEATURE_ID for c in contribs):
+        return False
+
+    still_used = any(
+        c["feature"] != _SHELL_FEATURE_ID
+        and c["path"] in {BG_PAGE_REL, BG_STACK_REL}
+        for c in contribs
+    )
+    if still_used:
+        return False
+
+    ctx.remove()
+    return True
 
 def register_background_page(
     ctx: IntegrationContext,

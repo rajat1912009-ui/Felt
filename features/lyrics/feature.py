@@ -5,9 +5,11 @@ from pathlib import Path
 from uriel.core.integration import IntegrationContext
 
 FEATURE_ID = "lyrics"
+PAYLOAD_ROOT = Path(__file__).resolve().parent / "payload"
+
 PLUGIN_META = {
     "name": "Embedded lyrics",
-    "version": "0.1.0",
+    "version": "0.0.0",
     "description": "Adds embedded local-audio lyrics to Caelestia's shared Lyrics service.",
     "requires_build": True,
     "config_paths": [],
@@ -16,10 +18,17 @@ PLUGIN_META = {
 SERVICES = "plugin/src/Caelestia/Services"
 LYRICS_HPP = f"{SERVICES}/lyrics.hpp"
 LYRICS_CPP = f"{SERVICES}/lyrics.cpp"
+MPD_RESOLVER_HPP = f"{SERVICES}/mpdresolver.hpp"
+MPD_RESOLVER_CPP = f"{SERVICES}/mpdresolver.cpp"
 PLAYERS_QML = "services/Players.qml"
 LYRIC_LIST_QML = "modules/dashboard/media/LyricList.qml"
 PLUGIN_CMAKE = "plugin/CMakeLists.txt"
 SERVICES_CMAKE = f"{SERVICES}/CMakeLists.txt"
+
+PAYLOAD_FILES = (
+    MPD_RESOLVER_HPP,
+    MPD_RESOLVER_CPP,
+)
 
 HELPER_ANCHOR = (
     '[[nodiscard]] bool containsCi(const QString& haystack, const QString& needle) {\n'
@@ -45,12 +54,16 @@ SET_TRACK_BEFORE = '''void Lyrics::setTrack(const QString& artist, const QString
 }'''
 
 SET_TRACK_AFTER = '''void Lyrics::setTrack(
-    const QString& artist, const QString& title, const QString& album, qreal duration, const QUrl& sourceUrl) {
+    const QString& artist, const QString& title, const QString& album, qreal duration,
+    const QUrl& sourceUrl, const QString& playerDbusName, const QString& playerIdentity) {
     const QString a = artist.trimmed();
     const QString t = title.trimmed();
 
     if (a == m_artist && t == m_title && album == m_album
-        && qFuzzyCompare(duration + 1.0, m_duration + 1.0) && sourceUrl == m_sourceUrl) {
+        && qFuzzyCompare(duration + 1.0, m_duration + 1.0)
+        && sourceUrl == m_sourceUrl
+        && playerDbusName == m_playerDbusName
+        && playerIdentity == m_playerIdentity) {
         return;
     }
 
@@ -59,6 +72,8 @@ SET_TRACK_AFTER = '''void Lyrics::setTrack(
     m_album = album;
     m_duration = duration;
     m_sourceUrl = sourceUrl;
+    m_playerDbusName = playerDbusName;
+    m_playerIdentity = playerIdentity;
     emit trackChanged();
 
     scheduleLoad();
@@ -139,6 +154,7 @@ PLAYERS_CONNECTIONS_AFTER = '''    Connections {
         target: root.active
     }'''
 
+
 PLAYERS_API = '''    property int lyricsConsumers: 0
 
     function syncLyrics(force): void {
@@ -152,7 +168,9 @@ PLAYERS_API = '''    property int lyricsConsumers: 0
                 player.trackTitle,
                 player.trackAlbum,
                 player.length,
-                player.metadata["xesam:url"] ?? ""
+                player.metadata["xesam:url"] ?? "",
+                player.dbusName ?? "",
+                player.metadata["mpris:trackid"] ?? player.identity ?? ""
             );
         } else {
             Lyrics.clearTrack();
@@ -169,6 +187,7 @@ PLAYERS_API = '''    property int lyricsConsumers: 0
         lyricsConsumers = Math.max(0, lyricsConsumers - 1);
     }
 '''
+
 
 EMBEDDED_READER = r'''[[nodiscard]] QString readEmbeddedLyrics(const QString& path) {
     const QByteArray encodedPath = QFile::encodeName(path);
@@ -204,8 +223,13 @@ EMBEDDED_READER = r'''[[nodiscard]] QString readEmbeddedLyrics(const QString& pa
 }
 '''
 
-TRY_LOCAL_BODY = '''    if (m_sourceUrl.isLocalFile()) {
-        const QString sourcePath = m_sourceUrl.toLocalFile();
+TRY_LOCAL_BODY = '''    QUrl effectiveUrl = m_sourceUrl;
+    if (!effectiveUrl.isLocalFile() && isMpdPlayer(m_playerDbusName, m_playerIdentity)) {
+        effectiveUrl = resolveMpdCurrentTrackUrl();
+    }
+
+    if (effectiveUrl.isLocalFile()) {
+        const QString sourcePath = effectiveUrl.toLocalFile();
         const auto embeddedLines = parseLrc(readEmbeddedLyrics(sourcePath));
         if (!embeddedLines.isEmpty()) {
             setLines(embeddedLines, LyricsBackend::Local);
@@ -225,6 +249,7 @@ TRY_LOCAL_BODY = '''    if (m_sourceUrl.isLocalFile()) {
 
 '''
 
+
 def _read(workspace: Path, relative_path: str) -> str:
     return (workspace / relative_path).read_text(encoding="utf-8")
 
@@ -234,6 +259,15 @@ def _expect_once(workspace: Path, relative_path: str, anchor: str) -> None:
     if count != 1:
         raise RuntimeError(
             f"{FEATURE_ID}: expected one compatible anchor in {relative_path}, found {count}"
+        )
+
+
+def _validate_payload() -> None:
+    missing = [rel for rel in PAYLOAD_FILES if not (PAYLOAD_ROOT / rel).is_file()]
+    if missing:
+        raise RuntimeError(
+            f"{FEATURE_ID}: missing payload files:\n"
+            + "\n".join(f"  {PAYLOAD_ROOT / rel}" for rel in missing)
         )
 
 
@@ -260,6 +294,7 @@ def _validate_upstream(workspace: Path) -> None:
         (LYRICS_CPP, "    m_duration = 0.0;\n    emit trackChanged();"),
         (LYRICS_CPP, "    setBackend(LyricsBackend::Local);\n"),
         (PLUGIN_CMAKE, "find_package(PkgConfig REQUIRED)\n"),
+        (SERVICES_CMAKE, "lyrics.cpp\n"),
         (SERVICES_CMAKE, "        Qt::Network\n"),
         (PLAYERS_QML, "import Caelestia.I18n\n"),
         (PLAYERS_QML, '    property string lastNowPlayingKey: ""\n'),
@@ -283,13 +318,26 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
     if not workspace.is_dir() or not (workspace / "shell.qml").is_file():
         raise RuntimeError(f"Not a Caelestia workspace: {workspace}")
 
+    _validate_payload()
     _validate_upstream(workspace)
     ctx = IntegrationContext(workspace, FEATURE_ID, state_home=state_home)
+
+    for rel in PAYLOAD_FILES:
+        ctx.add_file(PAYLOAD_ROOT / rel, rel)
 
     ctx.add_block(
         PLUGIN_CMAKE, key="lyrics.taglib-dependency",
         anchor="find_package(PkgConfig REQUIRED)\n",
         body="pkg_check_modules(TagLib IMPORTED_TARGET taglib REQUIRED)\n",
+        position="after", comment="#",
+    )
+    ctx.add_block(
+        SERVICES_CMAKE, key="lyrics.mpd-resolver-sources",
+        anchor="lyrics.cpp\n",
+        body=(
+            "        mpdresolver.hpp\n"
+            "        mpdresolver.cpp\n"
+        ),
         position="after", comment="#",
     )
     ctx.add_block(
@@ -302,6 +350,7 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
         LYRICS_CPP, key="lyrics.taglib-includes",
         anchor="#include <qurlquery.h>\n",
         body=(
+            '#include "mpdresolver.hpp"\n'
             "#include <qfile.h>\n"
             "#include <string>\n"
             "#include <taglib/fileref.h>\n"
@@ -331,13 +380,19 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
         before="        const QString& artist, const QString& title, const QString& album = {}, qreal duration = 0.0);",
         after=(
             "        const QString& artist, const QString& title, const QString& album = {}, "
-            "qreal duration = 0.0, const QUrl& sourceUrl = QUrl());"
+            "qreal duration = 0.0, const QUrl& sourceUrl = QUrl(), "
+            "const QString& playerDbusName = {}, const QString& playerIdentity = {});"
         ),
     )
     ctx.add_block(
         LYRICS_HPP, key="lyrics.source-url-state",
         anchor="    qreal m_duration = 0.0;\n",
-        body="    QUrl m_sourceUrl;\n", position="after", comment="//",
+        body=(
+            "    QUrl m_sourceUrl;\n"
+            "    QString m_playerDbusName;\n"
+            "    QString m_playerIdentity;\n"
+        ),
+        position="after", comment="//",
     )
 
     ctx.replace_text(
@@ -347,7 +402,13 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
     ctx.replace_text(
         LYRICS_CPP, key="lyrics.clear-track-source-url",
         before="    m_duration = 0.0;\n    emit trackChanged();",
-        after="    m_duration = 0.0;\n    m_sourceUrl = {};\n    emit trackChanged();",
+        after=(
+            "    m_duration = 0.0;\n"
+            "    m_sourceUrl = QUrl();\n"
+            "    m_playerDbusName.clear();\n"
+            "    m_playerIdentity.clear();\n"
+            "    emit trackChanged();"
+        ),
     )
     ctx.replace_text(
         LYRICS_CPP, key="lyrics.embedded-candidate-selection",

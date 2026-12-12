@@ -6,7 +6,11 @@ from pathlib import Path
 
 from uriel.core.integration import IntegrationContext
 
-from .integrations import tab_cache, wrapper_cache
+from .integrations import (
+    tab_cache,
+    tab_registry,
+    wrapper_cache,
+)
 
 
 FEATURE_ID = "dashboard"
@@ -14,8 +18,8 @@ PAYLOAD_ROOT = Path(__file__).resolve().parent / "payload"
 
 PLUGIN_META = {
     "name": "Dashboard",
-    "version": "0.1.0",
-    "description": "Dashboard lifecycle and tab caching improvements",
+    "version": "0.2.0",
+    "description": "Dashboard lifecycle, tab caching, and extensible tab registration",
     "requires_build": False,
     "config_paths": [],
 }
@@ -23,6 +27,7 @@ PLUGIN_META = {
 INTEGRATIONS = (
     wrapper_cache,
     tab_cache,
+    tab_registry,
 )
 
 
@@ -39,7 +44,7 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
 
     Raises:
         FileNotFoundError: If the workspace does not exist.
-        RuntimeError: If an upstream file or expected fragment is missing,
+        RuntimeError: If an upstream interface or anchor is missing,
             ambiguous, or incompatible.
 
     Side effects:
@@ -48,7 +53,9 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
     workspace = workspace.resolve()
 
     if not workspace.is_dir():
-        raise FileNotFoundError(f"Workspace does not exist: {workspace}")
+        raise FileNotFoundError(
+            f"Workspace does not exist: {workspace}"
+        )
 
     # Validate every integration before staging any changes.
     for integration in INTEGRATIONS:

@@ -18,7 +18,6 @@ QtObject {
 
     function holidayFor(date: date): var {
         const dateKey = Qt.formatDate(date, "yyyy-MM-dd");
-
         return events.find(event => event && event.day === dateKey) ?? null;
     }
 
@@ -52,18 +51,14 @@ QtObject {
         });
     }
 
-    Timer {
-        id: retryTimer
-
+    property Timer retryTimer: Timer {
         interval: 30000
         repeat: false
 
         onTriggered: root.reload()
     }
 
-    FileView {
-        id: cache
-
+    property FileView cache: FileView {
         path: `${Paths.cache}/pastafarian-calendar.json`
         atomicWrites: true
         printErrors: false

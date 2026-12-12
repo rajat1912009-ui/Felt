@@ -79,9 +79,7 @@ QtObject {
         return Math.round((target - todayUtc) / 86400000);
     }
 
-    Timer {
-        id: saveTimer
-
+    property Timer saveTimer: Timer {
         interval: 150
         repeat: false
 
@@ -93,21 +91,21 @@ QtObject {
         }
     }
 
-    FileView {
-        id: storage
-
+    property FileView storage: FileView {
         path: `${Paths.state}/calendar-entries.json`
         atomicWrites: true
         printErrors: false
 
         onLoaded: {
             try {
-                const parsed = JSON.parse(text());
+                const parsed = text();
 
-                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+                const entriesObject = JSON.parse(parsed);
+
+                if (!entriesObject || typeof entriesObject !== "object" || Array.isArray(entriesObject))
                     throw new Error("Calendar entries must be a JSON object");
 
-                root.entries = parsed;
+                root.entries = entriesObject;
                 root.writable = true;
                 root.errorMessage = "";
             } catch (error) {

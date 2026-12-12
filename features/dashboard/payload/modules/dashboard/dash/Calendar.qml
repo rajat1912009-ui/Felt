@@ -5,13 +5,13 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import M3Shapes
 import Caelestia.Config
 import Caelestia.I18n
 import qs.components
 import qs.components.controls
 import qs.components.effects
 import qs.services
+import M3Shapes
 
 CustomMouseArea {
     id: root
@@ -31,13 +31,21 @@ CustomMouseArea {
 
     readonly property var monthNames: Array.from(
         { length: 12 },
-        (_, index) => Qt.locale().monthName(index + 1)
+        (_, index) => Qt.locale().monthName(index)
     )
 
     readonly property int animDirection: screenState.dashboardDate > currentDate ? -1 : 1
 
     property real animTranslate
     property real animOpacity: 1
+
+    property Item hoveredDayItem: null
+    property Item lastHoveredDayItem: null
+    property var lastHoveredModel: lastHoveredDayItem ? lastHoveredDayItem.model : null
+    property var lastHoveredHoliday: lastHoveredDayItem ? lastHoveredDayItem.holiday : null
+
+    property string activePanel: ""
+    property int pickerYear: new Date().getFullYear()
 
     function setDisplayedDate(year: int, month: int): void {
         if (year < 100 || year > 9999)
@@ -47,6 +55,9 @@ CustomMouseArea {
     }
 
     function onWheel(event: WheelEvent): void {
+        if (activePanel !== "")
+            return;
+
         if (event.angleDelta.y > 0)
             setDisplayedDate(nonAnimCurrYear, nonAnimCurrMonth - 1);
         else if (event.angleDelta.y < 0)
@@ -60,8 +71,9 @@ CustomMouseArea {
             date.getDate()
         );
 
-        reminderField.text = entries.get(selectedDateKey)?.message ?? "";
-        entryPopup.open();
+        reminderField.text = entries.get(Qt.formatDate(selectedDate, "yyyy-MM-dd"))?.message ?? "";
+        activePanel = "entry";
+        reminderFocusTimer.restart();
     }
 
     function saveSelectedDate(): void {
@@ -70,7 +82,7 @@ CustomMouseArea {
             return;
         }
 
-        entryPopup.close();
+        activePanel = "";
     }
 
     function removeSelectedDate(): void {
@@ -79,7 +91,12 @@ CustomMouseArea {
             return;
         }
 
-        entryPopup.close();
+        activePanel = "";
+    }
+
+    function openMonthPicker(): void {
+        pickerYear = nonAnimCurrYear;
+        activePanel = activePanel === "picker" ? "" : "picker";
     }
 
     anchors.left: parent.left
@@ -95,6 +112,18 @@ CustomMouseArea {
 
     PastafarianCalendar {
         id: pastafarian
+    }
+
+    Timer {
+        id: reminderFocusTimer
+
+        interval: 50
+        repeat: false
+
+        onTriggered: {
+            if (entryPanel.visible)
+                reminderField.forceActiveFocus();
+        }
     }
 
     Anim {
@@ -175,40 +204,40 @@ CustomMouseArea {
                 )
             }
 
-            ComboBox {
-                id: monthSelector
-
+            Item {
                 Layout.fillWidth: true
-                model: root.monthNames
-                currentIndex: root.nonAnimCurrMonth
+                Layout.fillHeight: true
 
-                onActivated: index => root.setDisplayedDate(
-                    root.nonAnimCurrYear,
-                    index
-                )
-            }
+                implicitWidth: monthYearDisplay.implicitWidth + Tokens.padding.large * 2
+                implicitHeight: monthYearDisplay.implicitHeight + Tokens.padding.extraSmall * 2
 
-            SpinBox {
-                id: yearSelector
+                StateLayer {
+                    color: Colours.palette.m3primary
+                    radius: pressed ? Tokens.rounding.small : height / 2
 
-                Layout.preferredWidth: 100
-                from: 100
-                to: 9999
-                editable: true
-                value: root.nonAnimCurrYear
+                    onClicked: root.openMonthPicker()
 
-                textFromValue: function(value, locale) {
-                    return String(value);
+                    Behavior on radius {
+                        Anim {
+                            type: Anim.DefaultEffects
+                        }
+                    }
                 }
 
-                valueFromText: function(text, locale) {
-                    return Number.parseInt(text, 10);
-                }
+                StyledText {
+                    id: monthYearDisplay
 
-                onValueModified: root.setDisplayedDate(
-                    value,
-                    root.nonAnimCurrMonth
-                )
+                    opacity: root.animOpacity
+
+                    transform: Translate {
+                        x: root.animTranslate
+                    }
+
+                    anchors.centerIn: parent
+                    text: grid.title
+                    color: Colours.palette.m3primary
+                    font: Tokens.font.title.builders.small.capitalisation(Font.Capitalize).build()
+                }
             }
 
             IconButton {
@@ -291,9 +320,12 @@ CustomMouseArea {
                     readonly property var holiday: pastafarian.holidayFor(model.date)
 
                     readonly property bool hasEntry: entry !== null
+                    readonly property bool hasHoliday: !!holiday
 
                     implicitWidth: implicitHeight
                     implicitHeight: 40
+
+                    z: hover.hovered ? 100 : 0
 
                     StateLayer {
                         anchors.fill: parent
@@ -305,58 +337,67 @@ CustomMouseArea {
                         onClicked: root.openDate(dayItem.model.date)
                     }
 
-                    Column {
-                        anchors.fill: parent
-                        spacing: 0
+                    StyledText {
+                        id: dayNumber
 
-                        StyledText {
-                            width: parent.width
-                            height: 10
+                        anchors.centerIn: parent
 
-                            text: dayItem.holiday?.subject ?? ""
-                            visible: !!dayItem.holiday
+                        horizontalAlignment: Text.AlignHCenter
+                        text: grid.locale.toString(dayItem.model.day)
 
-                            horizontalAlignment: Text.AlignHCenter
-                            elide: Text.ElideRight
-                            maximumLineCount: 1
-                            font: Tokens.font.body.small
-                            opacity: 0.75
-                            scale: 0.7
+                        color: {
+                            const dayOfWeek = dayItem.model.date.getDay();
+
+                            if (dayOfWeek === 0 || dayOfWeek === 6)
+                                return Colours.palette.m3tertiary;
+
+                            return Colours.palette.m3onSurfaceVariant;
                         }
 
-                        StyledText {
-                            width: parent.width
-                            height: 19
+                        opacity: dayItem.model.today
+                            || dayItem.model.month === grid.month
+                            || hover.hovered
+                            ? 1
+                            : 0.4
 
-                            horizontalAlignment: Text.AlignHCenter
-                            text: grid.locale.toString(dayItem.model.day)
+                        font: Tokens.font.body.small
+                    }
 
-                            color: {
-                                const dayOfWeek = dayItem.model.date.getDay();
-
-                                if (dayOfWeek === 0 || dayOfWeek === 6)
-                                    return Colours.palette.m3tertiary;
-
-                                return Colours.palette.m3onSurfaceVariant;
-                            }
-
-                            opacity: dayItem.model.today
-                                || dayItem.model.month === grid.month
-                                ? 1
-                                : 0.4
-
-                            font: Tokens.font.body.small
-                        }
+                    Row {
+                        anchors.top: dayNumber.bottom
+                        anchors.topMargin: -2
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        spacing: 3
 
                         Rectangle {
-                            anchors.horizontalCenter: parent.horizontalCenter
-
                             width: 4
                             height: 4
                             radius: 2
-
                             color: Colours.palette.m3primary
+                            visible: dayItem.hasHoliday
+                        }
+
+                        Rectangle {
+                            width: 4
+                            height: 4
+                            radius: 2
+                            color: Colours.palette.m3tertiary
                             visible: dayItem.hasEntry
+                        }
+                    }
+
+                    HoverHandler {
+                        id: hover
+
+                        enabled: dayItem.hasHoliday
+
+                        onHoveredChanged: {
+                            if (hovered) {
+                                root.lastHoveredDayItem = dayItem;
+                                root.hoveredDayItem = dayItem;
+                            } else if (root.hoveredDayItem === dayItem) {
+                                root.hoveredDayItem = null;
+                            }
                         }
                     }
                 }
@@ -409,25 +450,239 @@ CustomMouseArea {
         }
     }
 
-    Popup {
-        id: entryPopup
+    Item {
+        id: holidayTooltip
 
-        anchors.centerIn: Overlay.overlay
+        readonly property bool active: !!root.hoveredDayItem && !!root.lastHoveredHoliday
 
-        width: 270
-        padding: Tokens.padding.medium
+        readonly property real targetCenterX: root.lastHoveredDayItem
+            ? root.lastHoveredDayItem.mapToItem(root, 0, 0).x
+                + root.lastHoveredDayItem.width / 2
+            : 0
 
-        modal: false
-        focus: true
+        readonly property real targetTopY: root.lastHoveredDayItem
+            ? root.lastHoveredDayItem.mapToItem(root, 0, 0).y
+            : 0
 
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        visible: opacity > 0
+        opacity: active ? 1 : 0
+        z: 400
 
-        background: StyledRect {
+        width: Math.min(
+            root.width - Tokens.padding.large * 2,
+            Math.max(140, holidayText.implicitWidth + Tokens.padding.large * 2)
+        )
+
+        height: holidayText.implicitHeight + Tokens.padding.medium * 2
+
+        x: Math.max(
+            Tokens.padding.small,
+            Math.min(
+                root.width - width - Tokens.padding.small,
+                targetCenterX - width / 2
+            )
+        )
+
+        y: Math.max(
+            0,
+            targetTopY - height - Tokens.padding.small
+        )
+
+        scale: active ? 1 : 0.9
+        transformOrigin: Item.Bottom
+
+        Behavior on opacity {
+            NumberAnimation {
+                duration: 150
+                easing.type: Easing.OutQuad
+            }
+        }
+
+        Behavior on scale {
+            NumberAnimation {
+                duration: 200
+                easing.type: Easing.OutBack
+            }
+        }
+
+        StyledRect {
+            anchors.fill: parent
+            color: Colours.palette.m3surfaceContainerHighest
+            radius: Tokens.rounding.large
+        }
+
+        StyledText {
+            id: holidayText
+
+            anchors.fill: parent
+            anchors.margins: Tokens.padding.medium
+
+            text: root.lastHoveredHoliday
+                ? root.lastHoveredHoliday.subject
+                : ""
+
+            color: Colours.palette.m3onSurface
+            font: Tokens.font.body.builders.medium.weight(Font.Medium).build()
+            wrapMode: Text.WordWrap
+            horizontalAlignment: Text.AlignHCenter
+        }
+    }
+
+    MouseArea {
+        anchors.fill: parent
+        visible: root.activePanel !== ""
+        enabled: visible
+        z: 800
+
+        acceptedButtons: Qt.LeftButton
+        onClicked: root.activePanel = ""
+    }
+
+    Item {
+        id: pickerPanel
+
+        visible: root.activePanel === "picker"
+        z: 801
+
+        width: Math.min(
+            root.width - Tokens.padding.large * 2,
+            340
+        )
+
+        height: pickerContent.implicitHeight + Tokens.padding.large * 2
+
+        x: (root.width - width) / 2
+        y: Math.max(
+            0,
+            Math.min(
+                root.height - height,
+                monthNavigationRow.y + monthNavigationRow.height
+            )
+        )
+
+        StyledRect {
+            anchors.fill: parent
             color: Colours.palette.m3surfaceContainer
             radius: Tokens.rounding.large
         }
 
-        contentItem: ColumnLayout {
+        ColumnLayout {
+            id: pickerContent
+
+            anchors.fill: parent
+            anchors.margins: Tokens.padding.medium
+            spacing: Tokens.spacing.small
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Tokens.spacing.extraSmall
+
+                TextButton {
+                    text: "−10"
+                    onClicked: root.pickerYear = Math.max(100, root.pickerYear - 10)
+                }
+
+                IconButton {
+                    isRound: true
+                    icon: "chevron_left"
+                    type: IconButton.Text
+                    onClicked: root.pickerYear = Math.max(100, root.pickerYear - 1)
+                }
+
+                StyledText {
+                    Layout.fillWidth: true
+
+                    text: String(root.pickerYear)
+                    color: Colours.palette.m3primary
+                    font: Tokens.font.title.builders.medium.build()
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                IconButton {
+                    isRound: true
+                    icon: "chevron_right"
+                    type: IconButton.Text
+                    onClicked: root.pickerYear = Math.min(9999, root.pickerYear + 1)
+                }
+
+                TextButton {
+                    text: "+10"
+                    onClicked: root.pickerYear = Math.min(9999, root.pickerYear + 10)
+                }
+            }
+
+            GridLayout {
+                Layout.fillWidth: true
+                columns: 3
+                rowSpacing: Tokens.spacing.extraSmall
+                columnSpacing: Tokens.spacing.extraSmall
+
+                Repeater {
+                    model: 12
+
+                    TextButton {
+                        required property int index
+
+                        Layout.fillWidth: true
+                        text: root.monthNames[index]
+
+                        onClicked: {
+                            root.setDisplayedDate(root.pickerYear, index);
+                            root.activePanel = "";
+                        }
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                TextButton {
+                    text: Tr.tr("Cancel")
+                    onClicked: root.activePanel = ""
+                }
+            }
+        }
+    }
+
+    FocusScope {
+        id: entryPanel
+
+        visible: root.activePanel === "entry"
+        focus: visible
+        z: 801
+
+        width: Math.min(
+            root.width - Tokens.padding.large * 2,
+            320
+        )
+
+        height: entryContent.implicitHeight + Tokens.padding.large * 2
+
+        x: (root.width - width) / 2
+        y: Math.max(
+            0,
+            Math.min(
+                root.height - height,
+                (root.height - height) / 2
+            )
+        )
+
+        StyledRect {
+            anchors.fill: parent
+            color: Colours.palette.m3surfaceContainer
+            radius: Tokens.rounding.large
+        }
+
+        ColumnLayout {
+            id: entryContent
+
+            anchors.fill: parent
+            anchors.margins: Tokens.padding.medium
             spacing: Tokens.spacing.small
 
             StyledText {
@@ -440,6 +695,7 @@ CustomMouseArea {
 
                 color: Colours.palette.m3primary
                 font: Tokens.font.title.builders.small.build()
+                wrapMode: Text.WordWrap
             }
 
             StyledText {
@@ -464,8 +720,15 @@ CustomMouseArea {
 
                 Layout.fillWidth: true
 
+                focus: entryPanel.visible
                 placeholderText: Tr.tr("Reminder message (optional)")
                 supportingText: Tr.tr("Leave empty to mark this date")
+
+                onVisibleChanged: {
+                    if (visible)
+                        reminderFocusTimer.restart();
+                }
+
                 onAccepted: root.saveSelectedDate()
             }
 
@@ -480,11 +743,11 @@ CustomMouseArea {
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: Tokens.spacing.small
 
                 TextButton {
                     visible: !!root.selectedEntry
                     text: Tr.tr("Remove")
-
                     onClicked: root.removeSelectedDate()
                 }
 
@@ -494,7 +757,7 @@ CustomMouseArea {
 
                 TextButton {
                     text: Tr.tr("Cancel")
-                    onClicked: entryPopup.close()
+                    onClicked: root.activePanel = ""
                 }
 
                 TextButton {

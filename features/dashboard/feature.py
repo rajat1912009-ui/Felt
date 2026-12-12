@@ -12,7 +12,7 @@ FEATURE_ID = "dashboard"
 
 PLUGIN_META = {
     "name": "Dashboard Enhancements",
-    "version": "0.3.0",
+    "version": "0.1.0",
     "description": "Dashboard caching, extensible tabs, and an enhanced calendar",
     "requires_build": False,
     "config_paths": [],

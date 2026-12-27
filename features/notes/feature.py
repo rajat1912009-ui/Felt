@@ -12,7 +12,7 @@ PAYLOAD_ROOT = FEATURE_ROOT / "payload"
 
 PLUGIN_META = {
     "name": "Notes",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "description": "Markdown notes in the Caelestia dashboard with a Nexus information page.",
     "requires_build": False,
     "config_paths": [],

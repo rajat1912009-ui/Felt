@@ -1,3 +1,5 @@
+
+
 from __future__ import annotations
 
 from pathlib import Path
@@ -9,7 +11,7 @@ PAYLOAD_ROOT = Path(__file__).resolve().parent / "payload"
 
 PLUGIN_META = {
     "name": "AI Assistant and Dino",
-    "version": "0.1.2",
+    "version": "0.1.3",
     "description": "Adds an opt-in AI assistant and the Dino game to the sidebar.",
     "requires_build": False,
     "config_paths": [],
@@ -25,7 +27,7 @@ ANCHORS = {
         "                props: root.props\n                screenState: root.screenState\n            }\n",
     ),
     "modules/sidebar/NotifDock.qml": (
-        "    readonly property int notifCount: Notifs.list.reduce((acc, n) => n.closed ? acc : acc + 1, 0)\n",
+        "    readonly property int notifCount: Notifs.list.length\n",
         "        StyledFlickable {\n",
         "            opacity: root.notifCount > 0 ? 0 : 1\n",
         "    Timer {\n        id: clearTimer\n",
@@ -169,7 +171,7 @@ def install(workspace: Path, *, state_home: Path | None = None) -> bool:
     ctx.add_block(
         "modules/sidebar/NotifDock.qml",
         key=f"{FEATURE_ID}.dino-state",
-        anchor="    readonly property int notifCount: Notifs.list.reduce((acc, n) => n.closed ? acc : acc + 1, 0)\n",
+        anchor="    readonly property int notifCount: Notifs.list.length\n",
         body="    property bool gameActive: false\n",
         position="after",
     )

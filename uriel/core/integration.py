@@ -1,9 +1,9 @@
+
+
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import json
-import os
 import re
 import shutil
 import uuid
@@ -40,40 +40,79 @@ class IntegrationContext:
     - replace_text()             -> Exact, reversible fragment replacement inside an existing file.
     """
 
+
     def __init__(
         self,
         target: str | Path,
         feature: str,
         *,
-        state_home: str | Path | None = None,
+        state_home: str | Path,
     ) -> None:
-        if not _FEATURE_RE.fullmatch(feature):
+        """
+        Bind one integration context to an explicit target and state directory.
+
+        Input:
+            target: Existing workspace directory receiving feature contributions.
+            feature: Lowercase feature identifier recorded in the ledger.
+            state_home: Exact per-target state directory supplied by UrielPaths.
+                       Despite the legacy name, this is no longer a parent
+                       directory that IntegrationContext appends paths to.
+
+        Output:
+            An IntegrationContext with ledger, lock, and transaction paths
+            rooted directly in state_home.
+
+        Failures:
+            Raises IntegrationError for invalid identifiers, missing targets,
+            invalid directories, or overlapping target/state locations.
+
+        Side effects:
+            Resolves paths only. The state directory is created when an operation
+            acquires the integration lock.
+        """
+        if not isinstance(feature, str) or not _FEATURE_RE.fullmatch(feature):
             raise IntegrationError(f"Invalid feature identifier: {feature!r}")
 
-        self.target = Path(target).expanduser().resolve(strict=True)
+        try:
+            self.target = Path(target).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            raise IntegrationError(
+                f"Could not resolve workspace: {target}"
+            ) from exc
 
         if not self.target.is_dir():
             raise IntegrationError(f"Workspace is not a directory: {self.target}")
 
-        self.feature = feature
-
         if state_home is None:
-            resolved_state_home = Path(
-                os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")
+            raise IntegrationError("An explicit target state directory is required.")
+
+        try:
+            self.state_home = Path(state_home).expanduser().resolve(strict=False)
+        except (OSError, RuntimeError) as exc:
+            raise IntegrationError(
+                f"Could not resolve target state directory: {state_home}"
+            ) from exc
+
+        if (
+            self.state_home == self.target
+            or self.state_home in self.target.parents
+            or self.target in self.state_home.parents
+        ):
+            raise IntegrationError(
+                "Target workspace and integration state directory must not overlap: "
+                f"workspace={self.target}, state={self.state_home}"
             )
-        else:
-            resolved_state_home = Path(state_home)
 
-        self.state_home = resolved_state_home.expanduser()
+        if self.state_home.exists() and not self.state_home.is_dir():
+            raise IntegrationError(
+                f"Integration state path is not a directory: {self.state_home}"
+            )
 
-        target_id = hashlib.sha256(str(self.target).encode("utf-8")).hexdigest()[:24]
+        self.feature = feature
+        self.ledger_path = self.state_home / "ledger.json"
+        self.transactions_dir = self.state_home / "transactions"
+        self.lock_path = self.state_home / "lock"
 
-        self.state_dir = self.state_home / "uriel" / "targets" / target_id
-        self.ledger_path = self.state_dir / "ledger.json"
-        self.transactions_dir = self.state_dir / "transactions"
-        self.lock_path = self.state_dir / "lock"
-
-        # Per-instance staging state
         self._staged: dict[str, bytes | None] = {}
         self._staged_modes: dict[str, int] = {}
         self._originals: dict[str, tuple[bool, bytes, int]] = {}
@@ -82,6 +121,7 @@ class IntegrationContext:
         self._entry_ids: set[str] = set()
         self._exclusive_file_paths: set[str] = set()
         self._staged_replacements: dict[str, list[tuple[int, int, str, str]]] = {}
+
 
     # ------------------------------------------------------------------
     # Staging API
@@ -935,33 +975,59 @@ class IntegrationContext:
     # ------------------------------------------------------------------
     # Ledger and locking
     # ------------------------------------------------------------------
-
     @contextmanager
     def _lock(self) -> Iterator[None]:
-        self.state_dir.mkdir(parents=True, exist_ok=True)
+        """
+        Acquire the exclusive integration-state lock.
+
+        Input:
+            None. Uses this context's configured state directory.
+
+        Output:
+            A context manager yielding while the lock is held.
+
+        Failures:
+            Raises IntegrationError if the state directory, lock file,
+            or flock operation cannot be accessed.
+
+        Side effects:
+            Creates the state directory and lock file when necessary.
+            Releases the lock after the protected operation completes.
+        """
+        try:
+            self.state_home.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise IntegrationError(
+                f"Could not create integration state directory "
+                f"{self.state_home}: {exc}"
+            ) from exc
+
         if self.lock_path.is_symlink():
             raise IntegrationError(
                 f"Lock path must not be a symlink: {self.lock_path}"
             )
 
-        with self.lock_path.open("a+b") as stream:
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        try:
+            stream = self.lock_path.open("a+b")
+        except OSError as exc:
+            raise IntegrationError(
+                f"Could not open integration lock {self.lock_path}: {exc}"
+            ) from exc
+
+        with stream:
+            try:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            except OSError as exc:
+                raise IntegrationError(
+                    f"Could not acquire integration lock "
+                    f"{self.lock_path}: {exc}"
+                ) from exc
+
             try:
                 yield
             finally:
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
-    def _read_ledger(self) -> tuple[dict, bool]:
-        if self.ledger_path.is_symlink():
-            raise IntegrationError("Ledger path must not be a symlink.")
-
-        if not self.ledger_path.exists():
-            return empty_ledger(), False
-
-        try:
-            return decode_ledger(self.ledger_path.read_bytes()), True
-        except LedgerError as exc:
-            raise IntegrationError(str(exc)) from exc
 
     # ------------------------------------------------------------------
     # Transaction engine (journaled atomic commit + rollback)
@@ -1274,3 +1340,6 @@ class IntegrationContext:
         except FileNotFoundError:
             return False, None
         return True, sha256(data)
+
+
+

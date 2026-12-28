@@ -1,11 +1,13 @@
-from dataclasses import dataclass, field
-from pathlib import Path
+from __future__ import annotations
+
 import os
 import shutil
 import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
 
 
-RUNTIME_PACKAGES = [
+RUNTIME_PACKAGES = (
     "caelestia-cli",
     "quickshell-git",
     "glibc",
@@ -30,13 +32,13 @@ RUNTIME_PACKAGES = [
     "swappy",
     "fish",
     "bash",
-]
+)
 
-BUILD_PACKAGES = [
+BUILD_PACKAGES = (
     "cmake",
     "ninja",
     "qt6-shadertools",
-]
+)
 
 
 @dataclass
@@ -52,37 +54,39 @@ class PreflightReport:
 
     @property
     def can_continue(self) -> bool:
-        return (
-            self.supported_os
-            and self.tools.get("git", False)
-            and self.tools.get("pacman", False)
-            and not self.errors
-        )
+        return self.tools.get("git", False) and not self.errors
 
 
 def read_os_release() -> dict[str, str]:
-    result = {}
-
+    """Read Linux distribution metadata. Returns an empty mapping if unavailable."""
     try:
-        for line in Path("/etc/os-release").read_text().splitlines():
-            if "=" not in line:
-                continue
-
-            key, value = line.split("=", 1)
-            result[key] = value.strip().strip('"')
+        lines = Path("/etc/os-release").read_text(encoding="utf-8").splitlines()
     except OSError:
-        pass
+        return {}
+
+    result: dict[str, str] = {}
+
+    for line in lines:
+        if "=" not in line:
+            continue
+
+        key, value = line.split("=", 1)
+        result[key] = value.strip().strip('"').strip("'")
 
     return result
 
 
 def get_installed_packages() -> set[str]:
-    result = subprocess.run(
-        ["pacman", "-Qq"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    """Return installed pacman package names; an unavailable query returns an empty set."""
+    try:
+        result = subprocess.run(
+            ["pacman", "-Qq"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return set()
 
     if result.returncode != 0:
         return set()
@@ -91,21 +95,24 @@ def get_installed_packages() -> set[str]:
 
 
 def get_running_processes() -> list[str]:
+    """Find relevant running processes through /proc, ignoring inaccessible entries."""
     wanted = {"quickshell", "qs", "hyprland", "caelestia"}
-    found = set()
+    found: set[str] = set()
 
     for comm in Path("/proc").glob("[0-9]*/comm"):
         try:
-            name = comm.read_text().strip().lower()
-            if name in wanted:
-                found.add(name)
-        except (OSError, PermissionError):
+            process_name = comm.read_text(encoding="utf-8").strip().lower()
+        except OSError:
             continue
+
+        if process_name in wanted:
+            found.add(process_name)
 
     return sorted(found)
 
 
 def run_preflight() -> PreflightReport:
+    """Collect OS, tool, package, and session information without changing the system."""
     report = PreflightReport()
 
     os_info = read_os_release()
@@ -114,11 +121,6 @@ def run_preflight() -> PreflightReport:
 
     report.os_name = os_info.get("PRETTY_NAME", os_id or "Unknown")
     report.supported_os = os_id == "arch" or "arch" in os_like
-
-    if not report.supported_os:
-        report.errors.append(
-            "Uriel currently supports Arch Linux and Arch-based distributions."
-        )
 
     report.tools = {
         "git": shutil.which("git") is not None,
@@ -130,22 +132,10 @@ def run_preflight() -> PreflightReport:
     if not report.tools["git"]:
         report.errors.append("Git is required to acquire upstream source.")
 
-    if report.supported_os and not report.tools["pacman"]:
-        report.errors.append("pacman is required for package verification.")
-
-    installed = (
-        get_installed_packages()
-        if report.tools["pacman"]
-        else set()
-    )
-
-    report.missing_runtime = sorted(
-        set(RUNTIME_PACKAGES) - installed
-    )
-
-    report.missing_build = sorted(
-        set(BUILD_PACKAGES) - installed
-    )
+    if report.tools["pacman"]:
+        installed = get_installed_packages()
+        report.missing_runtime = sorted(set(RUNTIME_PACKAGES) - installed)
+        report.missing_build = sorted(set(BUILD_PACKAGES) - installed)
 
     report.session = {
         "login_shell": os.environ.get("SHELL", "Unknown"),
@@ -154,13 +144,16 @@ def run_preflight() -> PreflightReport:
         "desktop": os.environ.get("XDG_CURRENT_DESKTOP", "Unknown"),
         "wayland_display": os.environ.get("WAYLAND_DISPLAY", "Not set"),
         "hyprland_session": os.environ.get(
-            "HYPRLAND_INSTANCE_SIGNATURE", "Not detected"
+            "HYPRLAND_INSTANCE_SIGNATURE",
+            "Not detected",
         ),
     }
 
     try:
-        parent = Path(f"/proc/{os.getppid()}/comm")
-        report.session["parent_process"] = parent.read_text().strip()
+        parent_process = Path(f"/proc/{os.getppid()}/comm")
+        report.session["parent_process"] = parent_process.read_text(
+            encoding="utf-8"
+        ).strip()
     except OSError:
         pass
 

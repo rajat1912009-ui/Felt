@@ -94,6 +94,61 @@ def _source_details(config: UrielConfig) -> tuple[str, str]:
     return repository, branch
 
 
+def _resolve_managed_paths(
+    destination: Path,
+    manifest_file: Path,
+) -> tuple[Path, Path]:
+    """
+    Resolve upstream paths and reject unsafe destination locations.
+
+    Input:
+        destination: Configured upstream checkout path.
+        manifest_file: Configured integrity manifest path.
+
+    Output:
+        Resolved destination and manifest paths.
+
+    Failures:
+        Raises UpstreamError for symlink destinations, unsafe roots,
+        or a manifest located inside the checkout.
+
+    Side effects:
+        None.
+    """
+    raw_destination = destination.expanduser()
+    raw_manifest = manifest_file.expanduser()
+
+    if raw_destination.is_symlink():
+        raise UpstreamError(
+            f"Upstream destination cannot be a symlink: {raw_destination}"
+        )
+
+    if raw_manifest.is_symlink():
+        raise UpstreamError(
+            f"Upstream manifest cannot be a symlink: {raw_manifest}"
+        )
+
+    try:
+        resolved_destination = raw_destination.resolve(strict=False)
+        resolved_manifest = raw_manifest.resolve(strict=False)
+        home = Path.home().resolve()
+    except (OSError, RuntimeError) as exc:
+        raise UpstreamError(f"Could not resolve upstream paths: {exc}") from exc
+
+    if resolved_destination == resolved_destination.parent:
+        raise UpstreamError("The filesystem root cannot be an upstream destination.")
+
+    if resolved_destination == home:
+        raise UpstreamError("The home directory cannot be an upstream destination.")
+
+    _ensure_manifest_outside_source(
+        resolved_destination,
+        resolved_manifest,
+    )
+
+    return resolved_destination, resolved_manifest
+
+
 def validate_source(source: Path) -> None:
     """
     Ensure a checkout contains the required Caelestia source structure.
@@ -124,7 +179,7 @@ def validate_source(source: Path) -> None:
 
 def file_inventory(source: Path) -> dict[str, str]:
     """
-    Calculate SHA-256 hashes for every tracked checkout file and symlink.
+    Calculate SHA-256 hashes for checkout files and symlinks.
 
     Input:
         source: Checkout directory.
@@ -214,7 +269,7 @@ def _ensure_manifest_outside_source(
 
 def _read_manifest(manifest_file: Path) -> dict:
     """
-    Read and minimally validate an existing integrity manifest.
+    Read and validate an existing integrity manifest.
 
     Input:
         manifest_file: Manifest path.
@@ -249,45 +304,56 @@ def _read_manifest(manifest_file: Path) -> dict:
     if not isinstance(manifest.get("commit"), str):
         raise UpstreamError("Upstream manifest has no valid commit identifier.")
 
+    if not isinstance(manifest.get("repository"), str):
+        raise UpstreamError("Upstream manifest has no valid repository.")
+
     return manifest
 
 
-def verify_existing_source(
+def _inspect_checkout(
     source: Path,
-    manifest_file: Path,
     *,
     config: UrielConfig,
 ) -> dict:
     """
-    Verify checkout identity, branch, cleanliness, and file integrity.
+    Inspect a clean checkout and construct its current integrity manifest.
 
     Input:
         source: Existing upstream checkout.
-        manifest_file: Recorded integrity manifest.
         config: Loaded Uriel configuration.
 
     Output:
-        Verified manifest dictionary.
+        Repository, branch, commit, and file inventory.
 
     Failures:
-        Raises UpstreamError if checkout identity or integrity differs.
+        Raises UpstreamError for an invalid repository, branch, dirty
+        checkout, or incomplete source tree.
 
     Side effects:
-        Reads Git metadata, manifest, and checkout contents.
+        Reads Git metadata and checkout contents.
     """
     repository, branch = _source_details(config)
-
-    source = source.expanduser().resolve()
-    manifest_file = manifest_file.expanduser().resolve()
-
-    _ensure_manifest_outside_source(source, manifest_file)
 
     if not source.is_dir():
         raise UpstreamError(f"Upstream directory does not exist: {source}")
 
     if not (source / ".git").exists():
+        nested_checkout = [
+            child
+            for child in source.iterdir()
+            if child.is_dir() and (child / ".git").exists()
+        ]
+
+        detail = ""
+        if nested_checkout:
+            detail = (
+                "\nA nested Git checkout was found at: "
+                + ", ".join(str(path) for path in nested_checkout)
+            )
+
         raise UpstreamError(
-            f"Upstream directory exists but is not a Git checkout: {source}"
+            f"Upstream directory is not a Git checkout root: {source}.{detail}\n"
+            "Configure the upstream path to point directly at the repository root."
         )
 
     remote = run_git("remote", "get-url", "origin", cwd=source)
@@ -321,32 +387,62 @@ def verify_existing_source(
 
     validate_source(source)
 
-    commit = run_git("rev-parse", "HEAD", cwd=source)
-    inventory = file_inventory(source)
+    return {
+        "repository": repository,
+        "branch": branch,
+        "commit": run_git("rev-parse", "HEAD", cwd=source),
+        "files": file_inventory(source),
+    }
+
+
+def verify_existing_source(
+    source: Path,
+    manifest_file: Path,
+    *,
+    config: UrielConfig,
+) -> dict:
+    """
+    Verify checkout identity, branch, cleanliness, and file integrity.
+
+    Input:
+        source: Existing upstream checkout.
+        manifest_file: Recorded integrity manifest.
+        config: Loaded Uriel configuration.
+
+    Output:
+        Verified manifest dictionary.
+
+    Failures:
+        Raises UpstreamError if checkout identity or integrity differs.
+
+    Side effects:
+        Reads Git metadata, manifest, and checkout contents.
+    """
+    source, manifest_file = _resolve_managed_paths(source, manifest_file)
+
+    current = _inspect_checkout(source, config=config)
     previous = _read_manifest(manifest_file)
 
-    if previous.get("repository") != repository:
+    if previous["repository"] != current["repository"]:
         raise UpstreamError(
             "Upstream manifest repository differs from configured repository."
         )
 
-    # Older manifests did not record the branch. The actual Git branch
-    # has already been checked, so accepting that older format is safe.
-    recorded_branch = previous.get("branch", current_branch)
+    recorded_branch = previous.get("branch", current["branch"])
 
-    if recorded_branch != branch:
+    if recorded_branch != current["branch"]:
         raise UpstreamError(
             f"Upstream manifest branch {recorded_branch!r} "
-            f"differs from configured branch {branch!r}."
+            f"differs from configured branch {current['branch']!r}."
         )
 
-    if previous["commit"] != commit:
+    if previous["commit"] != current["commit"]:
         raise UpstreamError(
-            f"Upstream commit ({commit[:12]}) differs from recorded baseline "
-            f"({previous['commit'][:12]})."
+            f"Upstream commit ({current['commit'][:12]}) differs from "
+            f"recorded baseline ({previous['commit'][:12]})."
         )
 
-    if previous["files"] != inventory:
+    if previous["files"] != current["files"]:
         raise UpstreamError(
             "Upstream file inventory differs from its recorded SHA-256 baseline."
         )
@@ -360,10 +456,10 @@ def _clone_and_manifest(
     config: UrielConfig,
 ) -> dict:
     """
-    Clone the configured repository branch and generate its integrity manifest.
+    Clone the configured repository branch and generate its manifest.
 
     Input:
-        staging_dir: Empty temporary clone destination.
+        staging_dir: Nonexistent temporary clone destination.
         config: Loaded Uriel configuration.
 
     Output:
@@ -386,27 +482,139 @@ def _clone_and_manifest(
         str(staging_dir),
     )
 
-    validate_source(staging_dir)
+    return _inspect_checkout(staging_dir, config=config)
 
-    current_branch = run_git(
-        "branch",
-        "--show-current",
-        cwd=staging_dir,
+
+def _create_staging_root(parent: Path, prefix: str) -> tuple[Path, Path]:
+    """
+    Create a temporary root and reserve a child path for a Git clone.
+
+    Input:
+        parent: Parent directory on the same filesystem as the destination.
+        prefix: Temporary directory name prefix.
+
+    Output:
+        Temporary root and nonexistent checkout destination.
+
+    Failures:
+        Raises UpstreamError when temporary storage cannot be created.
+
+    Side effects:
+        Creates a temporary directory.
+    """
+    try:
+        staging_root = Path(
+            tempfile.mkdtemp(prefix=prefix, dir=parent)
+        )
+    except OSError as exc:
+        raise UpstreamError(
+            f"Could not create upstream staging directory: {exc}"
+        ) from exc
+
+    return staging_root, staging_root / "checkout"
+
+
+def _restore_manifest(
+    manifest_file: Path,
+    previous_content: bytes | None,
+) -> None:
+    """
+    Restore the manifest after a failed checkout replacement.
+
+    Input:
+        manifest_file: Manifest path.
+        previous_content: Previous manifest bytes, or None if absent.
+
+    Output:
+        None.
+
+    Failures:
+        Raises filesystem errors if restoration fails.
+
+    Side effects:
+        Replaces or removes the manifest.
+    """
+    if previous_content is None:
+        manifest_file.unlink(missing_ok=True)
+        return
+
+    atomic_write(manifest_file, previous_content)
+
+
+def _replace_checkout(
+    destination: Path,
+    staged_checkout: Path,
+    manifest_file: Path,
+    manifest: dict,
+) -> None:
+    """
+    Install a staged checkout while preserving rollback capability.
+
+    Input:
+        destination: Current upstream checkout path.
+        staged_checkout: Fully cloned and validated checkout.
+        manifest_file: Integrity manifest path.
+        manifest: Manifest generated from staged_checkout.
+
+    Output:
+        None.
+
+    Failures:
+        Raises UpstreamError when replacement fails. Restores the previous
+        checkout and manifest when possible.
+
+    Side effects:
+        Renames checkout directories and atomically replaces the manifest.
+    """
+    backup = destination.parent / (
+        f".{destination.name}.backup-{uuid.uuid4().hex}"
     )
 
-    if current_branch != branch:
-        raise UpstreamError(
-            f"Git cloned branch {current_branch!r}, expected {branch!r}."
-        )
+    previous_manifest = (
+        manifest_file.read_bytes()
+        if manifest_file.is_file()
+        else None
+    )
 
-    commit = run_git("rev-parse", "HEAD", cwd=staging_dir)
+    backup_created = False
+    replacement_installed = False
 
-    return {
-        "repository": repository,
-        "branch": branch,
-        "commit": commit,
-        "files": file_inventory(staging_dir),
-    }
+    try:
+        if destination.exists():
+            destination.rename(backup)
+            backup_created = True
+
+        staged_checkout.rename(destination)
+        replacement_installed = True
+
+        write_manifest(manifest, manifest_file)
+
+    except BaseException as exc:
+        try:
+            if replacement_installed and destination.exists():
+                shutil.rmtree(destination)
+
+            _restore_manifest(manifest_file, previous_manifest)
+
+            if backup_created and backup.exists():
+                backup.rename(destination)
+
+        except OSError as rollback_error:
+            raise UpstreamError(
+                "Upstream replacement failed and rollback was incomplete. "
+                f"Backup: {backup}. Rollback error: {rollback_error}"
+            ) from exc
+
+        raise
+
+    if backup_created:
+        try:
+            shutil.rmtree(backup)
+        except OSError as exc:
+            raise UpstreamError(
+                "Upstream was replaced successfully, but its previous checkout "
+                f"could not be removed. Backup remains at: {backup}. Error: {exc}"
+            ) from exc
 
 
 def acquire_upstream(
@@ -416,7 +624,7 @@ def acquire_upstream(
     config: UrielConfig,
 ) -> dict:
     """
-    Acquire pristine Caelestia upstream or verify an existing checkout.
+    Acquire upstream or refresh an existing verified checkout.
 
     Input:
         destination: Upstream checkout destination.
@@ -424,58 +632,73 @@ def acquire_upstream(
         config: Loaded Uriel configuration.
 
     Output:
-        Verified or newly generated manifest.
+        Manifest for the latest acquired upstream revision.
 
     Failures:
-        Raises UpstreamError when acquisition or verification fails.
+        Raises UpstreamError when acquisition, verification, or update fails.
 
     Side effects:
-        May clone upstream and create its manifest.
+        May clone upstream, adopt a checkout without a manifest, or update
+        the existing checkout and manifest.
     """
-    destination = destination.expanduser().resolve()
-    manifest_file = manifest_file.expanduser().resolve()
-
-    _ensure_manifest_outside_source(destination, manifest_file)
+    destination, manifest_file = _resolve_managed_paths(
+        destination,
+        manifest_file,
+    )
 
     destination.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
 
     if destination.exists():
-        return verify_existing_source(
+        if not (destination / ".git").exists():
+            _inspect_checkout(destination, config=config)
+
+        if manifest_file.exists():
+            verify_existing_source(
+                destination,
+                manifest_file,
+                config=config,
+            )
+        else:
+            # Adoption records the existing revision. It does not silently
+            # accept a different remote, branch, or modified checkout.
+            adopted_manifest = _inspect_checkout(destination, config=config)
+            write_manifest(adopted_manifest, manifest_file)
+
+        manifest, _changed = update_upstream(
             destination,
             manifest_file,
             config=config,
         )
+        return manifest
 
-    temporary = Path(
-        tempfile.mkdtemp(
-            prefix=".uriel-upstream-",
-            dir=destination.parent,
-        )
+    staging_root, staged_checkout = _create_staging_root(
+        destination.parent,
+        ".uriel-upstream-",
     )
 
-    installed = False
-
     try:
-        manifest = _clone_and_manifest(temporary, config=config)
+        manifest = _clone_and_manifest(
+            staged_checkout,
+            config=config,
+        )
 
         if destination.exists():
             raise UpstreamError(
-                "Upstream destination appeared during cloning."
+                f"Upstream destination appeared during cloning: {destination}"
             )
 
-        temporary.rename(destination)
-        installed = True
-
-        write_manifest(manifest, manifest_file)
+        _replace_checkout(
+            destination,
+            staged_checkout,
+            manifest_file,
+            manifest,
+        )
 
         return manifest
 
-    except BaseException:
-        if installed:
-            shutil.rmtree(destination, ignore_errors=True)
-
-        shutil.rmtree(temporary, ignore_errors=True)
-        raise
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
 
 
 def update_upstream(
@@ -485,7 +708,7 @@ def update_upstream(
     config: UrielConfig,
 ) -> tuple[dict, bool]:
     """
-    Replace a verified checkout with a fresh configured upstream revision.
+    Replace a verified checkout with the latest configured upstream revision.
 
     Input:
         destination: Existing upstream checkout.
@@ -493,19 +716,18 @@ def update_upstream(
         config: Loaded Uriel configuration.
 
     Output:
-        Tuple containing the resulting manifest and whether it changed.
+        Tuple containing the resulting manifest and whether its commit changed.
 
     Failures:
         Raises UpstreamError when verification, cloning, or replacement fails.
-        Restores the previous checkout if replacement fails.
 
     Side effects:
         Clones upstream, swaps checkout directories, and updates the manifest.
     """
-    destination = destination.expanduser().resolve()
-    manifest_file = manifest_file.expanduser().resolve()
-
-    _ensure_manifest_outside_source(destination, manifest_file)
+    destination, manifest_file = _resolve_managed_paths(
+        destination,
+        manifest_file,
+    )
 
     previous = verify_existing_source(
         destination,
@@ -513,47 +735,107 @@ def update_upstream(
         config=config,
     )
 
-    staging = Path(
-        tempfile.mkdtemp(
-            prefix=".uriel-upstream-update-",
-            dir=destination.parent,
-        )
+    staging_root, staged_checkout = _create_staging_root(
+        destination.parent,
+        ".uriel-upstream-update-",
     )
-
-    backup = destination.parent / (
-        f".{destination.name}.backup-{uuid.uuid4().hex}"
-    )
-
-    backup_created = False
-    replacement_installed = False
 
     try:
-        manifest = _clone_and_manifest(staging, config=config)
+        manifest = _clone_and_manifest(
+            staged_checkout,
+            config=config,
+        )
 
         if manifest["commit"] == previous["commit"]:
-            shutil.rmtree(staging, ignore_errors=True)
             return previous, False
 
-        destination.rename(backup)
-        backup_created = True
-
-        staging.rename(destination)
-        replacement_installed = True
-
-        write_manifest(manifest, manifest_file)
-
-        shutil.rmtree(backup, ignore_errors=True)
+        _replace_checkout(
+            destination,
+            staged_checkout,
+            manifest_file,
+            manifest,
+        )
 
         return manifest, True
 
-    except BaseException:
-        if replacement_installed:
-            shutil.rmtree(destination, ignore_errors=True)
+    finally:
+        shutil.rmtree(staging_root, ignore_errors=True)
 
-        if backup_created and backup.exists():
-            backup.rename(destination)
 
-        raise
+def reinstall_upstream(
+    destination: Path,
+    manifest_file: Path,
+    *,
+    config: UrielConfig,
+) -> dict:
+    """
+    Reinstall upstream from a fresh clone using a rollback-capable swap.
+
+    Input:
+        destination: Upstream checkout destination.
+        manifest_file: Integrity manifest destination.
+        config: Loaded Uriel configuration.
+
+    Output:
+        Manifest for the freshly cloned checkout.
+
+    Failures:
+        Raises UpstreamError when the existing destination is not a Git
+        checkout of the configured repository, or replacement fails.
+
+    Side effects:
+        Clones upstream, replaces the checkout, and writes its manifest.
+    """
+    destination, manifest_file = _resolve_managed_paths(
+        destination,
+        manifest_file,
+    )
+
+    repository, _branch = _source_details(config)
+
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    manifest_file.parent.mkdir(parents=True, exist_ok=True)
+
+    if destination.exists():
+        if not destination.is_dir() or not (destination / ".git").exists():
+            raise UpstreamError(
+                "Refusing to reinstall over a directory that is not a Git "
+                f"checkout root: {destination}. Nothing was removed."
+            )
+
+        remote = run_git(
+            "remote",
+            "get-url",
+            "origin",
+            cwd=destination,
+        )
+
+        if remote.rstrip("/") != repository.rstrip("/"):
+            raise UpstreamError(
+                "Refusing to replace an unrelated Git checkout.\n"
+                f"Existing remote: {remote}\n"
+                f"Configured repository: {repository}"
+            )
+
+    staging_root, staged_checkout = _create_staging_root(
+        destination.parent,
+        ".uriel-upstream-reinstall-",
+    )
+
+    try:
+        manifest = _clone_and_manifest(
+            staged_checkout,
+            config=config,
+        )
+
+        _replace_checkout(
+            destination,
+            staged_checkout,
+            manifest_file,
+            manifest,
+        )
+
+        return manifest
 
     finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(staging_root, ignore_errors=True)

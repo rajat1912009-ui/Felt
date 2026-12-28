@@ -1,5 +1,6 @@
 
 
+
 from __future__ import annotations
 
 import argparse
@@ -26,10 +27,8 @@ from uriel.core.paths import (
 from uriel.core.plugins import (
     PluginError,
     PluginInfo,
-    disable_plugin,
     install_plugin,
     list_plugins,
-    remove_plugin,
     verify_plugin,
 )
 from uriel.core.preflight import PreflightReport, run_preflight
@@ -71,7 +70,7 @@ class InstallOptions:
         feature_ids: Features explicitly requested for installation.
         all_features: Include every discovered feature, including disabled ones.
         no_features: Skip feature installation.
-        build: Force or suppress compilation; None means automatic.
+        build: Explicitly request or suppress compilation.
         clean_build: Remove the selected build directory before compilation.
         build_type: CMake build configuration.
         rebuild_workspace: Replace the workspace and replay enabled features.
@@ -82,7 +81,7 @@ class InstallOptions:
         Invalid combinations are rejected before filesystem mutation.
 
     Side effects:
-        None. This dataclass only stores user options.
+        None.
     """
 
     workspace: str | None = None
@@ -133,6 +132,17 @@ def _resolve_install_stages(options: InstallOptions) -> tuple[str, ...]:
             + ", ".join(sorted(unknown_stages))
         )
 
+    if options.only and len(requested) != len(options.only):
+        raise InstallerError("An installation stage was requested more than once.")
+
+    # Without --only, installation always means the complete non-build
+    # workflow. Building remains an independent explicit operation.
+    if not options.only:
+        requested.update({"upstream", "workspace"})
+
+        if not options.no_features:
+            requested.add("features")
+
     if options.build is True:
         requested.add("build")
 
@@ -152,35 +162,23 @@ def _resolve_install_stages(options: InstallOptions) -> tuple[str, ...]:
             "--no-features cannot be combined with --feature or --all-features."
         )
 
-    if options.no_features and "features" in requested:
+    if options.no_features and "features" in options.only:
         raise InstallerError(
-            "--no-features conflicts with the requested features stage."
+            "--no-features conflicts with the explicitly requested features stage."
         )
 
-    if options.build is False and (
-        "build" in requested or options.clean_build
-    ):
+    if options.build is False and "build" in requested:
         raise InstallerError(
             "--no-build cannot be combined with a requested build."
         )
 
-    if options.clean_build and options.build is False:
-        raise InstallerError(
-            "--clean-build cannot be combined with --no-build."
-        )
-
     if options.rebuild_workspace and "upstream" in options.only:
         raise InstallerError(
-            "--rebuild-workspace cannot be combined with "
-            "--only upstream."
+            "--rebuild-workspace cannot be combined with --only upstream."
         )
 
-    if not requested:
-        requested = {"upstream", "workspace"}
-
-        if not options.no_features:
-            requested.add("features")
-
+    # Feature integration requires a prepared workspace and its pristine
+    # upstream baseline.
     if "features" in requested:
         requested.update({"upstream", "workspace"})
 
@@ -231,6 +229,18 @@ def _validate_options(options: InstallOptions) -> None:
     if options.all_features and options.feature_ids:
         raise InstallerError(
             "--all-features cannot be combined with explicit --feature IDs."
+        )
+
+    if options.no_features and (
+        options.all_features or options.feature_ids
+    ):
+        raise InstallerError(
+            "--no-features cannot be combined with explicit feature selection."
+        )
+
+    if options.clean_build and options.build is False:
+        raise InstallerError(
+            "--clean-build cannot be combined with --no-build."
         )
 
 
@@ -419,7 +429,7 @@ def _acquire_upstream(
     config,
 ) -> None:
     """
-    Acquire or verify the configured pristine upstream checkout.
+    Acquire pristine upstream or verify the existing managed checkout.
 
     Input:
         paths: Canonical workspace paths.
@@ -432,7 +442,8 @@ def _acquire_upstream(
         Propagates UpstreamError with acquisition context.
 
     Side effects:
-        May clone upstream and write its integrity manifest.
+        Clones upstream when no checkout exists. Otherwise verifies the
+        existing checkout and its integrity manifest.
     """
     print("\n=== Acquiring / Verifying Upstream ===")
 
@@ -625,6 +636,7 @@ def _select_features(
 
     return sorted(selected, key=lambda feature: feature.id)
 
+
 def _install_one_feature(
     feature: PluginInfo,
     paths: dict[str, Path],
@@ -670,6 +682,7 @@ def _install_one_feature(
     )
 
     return installed_feature
+
 
 def _install_features(
     paths: dict[str, Path],
@@ -793,7 +806,7 @@ def _load_install_context(
         Raises ConfigError or PathsError for invalid configuration or paths.
 
     Side effects:
-        None. Configuration creation is handled separately by run().
+        None.
     """
     config_path = (
         options.config_path.expanduser()
@@ -830,8 +843,8 @@ def _run_install(options: InstallOptions) -> int:
         Expected core errors are reported with their original context.
 
     Side effects:
-        May acquire upstream, create or rebuild a workspace, integrate
-        features, and compile C++ plugins.
+        May acquire upstream, prepare or rebuild a workspace, integrate
+        features, and explicitly requested compilation.
     """
     stages = _resolve_install_stages(options)
 
@@ -865,7 +878,11 @@ def _run_install(options: InstallOptions) -> int:
         print("\nDry-run complete. No files were changed.")
         return 0
 
-    create_storage_directories(resolved_paths)
+    if any(
+        stage in stages
+        for stage in ("upstream", "workspace", "features")
+    ):
+        create_storage_directories(resolved_paths)
 
     if "upstream" in stages:
         _acquire_upstream(
@@ -898,8 +915,8 @@ def _run_install(options: InstallOptions) -> int:
             options=options,
         )
 
-    # A rebuilt workspace may contain replayed C++ features even when the
-    # user did not explicitly request the separate features stage.
+    # Rebuilding replays existing features. Report compilation requirements,
+    # but never turn feature metadata into an implicit build request.
     if options.rebuild_workspace and "features" not in stages:
         replayed_features = list_plugins(
             paths,
@@ -913,15 +930,8 @@ def _run_install(options: InstallOptions) -> int:
             for feature in replayed_features
         )
 
-    should_build = (
-        "build" in stages
-        or (
-            features_require_build
-            and options.build is not False
-        )
-    )
-
-    if should_build:
+    # Compilation is exclusively controlled by the requested build stage.
+    if "build" in stages:
         _build_workspace(
             paths,
             build_type=options.build_type,
@@ -929,9 +939,9 @@ def _run_install(options: InstallOptions) -> int:
         )
     elif features_require_build:
         print(
-            "\nCompilation was deferred. "
-            "Run `uriel build` after the required build dependencies "
-            "are available."
+            "\nOne or more enabled features require compilation. "
+            "No build was requested, so compilation was skipped. "
+            "Run `uriel build` when ready."
         )
 
     print("\n=== Uriel Installation Complete ===")
@@ -1003,7 +1013,7 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="python -m uriel.commands.installer",
         description=(
             "Acquire Caelestia upstream, prepare an isolated workspace, "
-            "integrate features, and build C++ plugins."
+            "and integrate features. Building is explicitly opt-in."
         ),
     )
 
@@ -1027,8 +1037,8 @@ def _build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="STAGE",
         help=(
-            "Run only the selected stage(s). May be repeated. "
-            "Required dependencies are included automatically."
+            "Restrict the workflow to selected stage(s). "
+            "May be repeated. Required dependencies are included automatically."
         ),
     )
 
@@ -1061,14 +1071,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "--build",
         dest="build",
         action="store_true",
-        help="Force a C++ build.",
+        help="Explicitly build C++ plugins after installation.",
     )
 
     build_selection.add_argument(
         "--no-build",
         dest="build",
         action="store_false",
-        help="Do not automatically build features requiring compilation.",
+        help="Explicitly prohibit compilation.",
     )
 
     parser.set_defaults(build=None)
@@ -1077,8 +1087,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--clean-build",
         action="store_true",
         help=(
-            "Remove this workspace's CMake build directory before building. "
-            "The external ccache cache is preserved."
+            "Request a build after removing this workspace's CMake build "
+            "directory. The external ccache cache is preserved."
         ),
     )
 

@@ -1,10 +1,10 @@
 
 
+
 from __future__ import annotations
 
 import argparse
 import json
-import re
 import shutil
 import sys
 
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Sequence
 
+from uriel.core.builder import BuildError, build_workspace
 from uriel.core.config import ConfigError, load_config
 from uriel.core.integration import IntegrationContext, IntegrationError
 from uriel.core.paths import (
@@ -23,9 +24,17 @@ from uriel.core.paths import (
 )
 from uriel.core.plugins import (
     PluginError,
+    PluginInfo,
+    install_plugin,
     list_plugins,
     remove_plugin,
+    verify_plugin,
 )
+from uriel.core.upstream import UpstreamError, update_upstream
+from uriel.core.workspace import WorkspaceError, rebuild_workspace
+
+
+DEFAULT_BUILD_TYPE = "Release"
 
 
 class WorkspaceCommandError(RuntimeError):
@@ -34,7 +43,7 @@ class WorkspaceCommandError(RuntimeError):
 
 @dataclass(frozen=True, slots=True)
 class WorkspaceInfo:
-    """Resolved paths and basic status for one managed workspace."""
+    """Resolved paths and independent storage status for one workspace."""
 
     name: str
     root: Path
@@ -42,7 +51,10 @@ class WorkspaceInfo:
     state: Path
     build_dir: Path
     is_default: bool
-    exists: bool
+    root_exists: bool
+    source_exists: bool
+    state_exists: bool
+    build_exists: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,19 +67,19 @@ class WorkspaceContext:
 
 def _load_workspace_context() -> WorkspaceContext:
     """
-    Load Uriel configuration and resolve its managed storage paths.
+    Load Uriel configuration and resolve managed storage paths.
 
     Input:
         None. Uses the configured default Uriel config file.
 
     Output:
-        WorkspaceContext with canonical storage paths and feature root.
+        WorkspaceContext containing canonical paths and feature root.
 
     Failures:
-        Propagates ConfigError and PathsError with their original context.
+        Propagates ConfigError and PathsError.
 
     Side effects:
-        Reads the Uriel configuration. Creates no directories.
+        Reads configuration. Creates no directories.
     """
     config = load_config()
     resolved = resolve_paths(config)
@@ -83,20 +95,20 @@ def _workspace_info(
     resolved: UrielPaths,
 ) -> WorkspaceInfo:
     """
-    Resolve one workspace and describe whether its source directory exists.
+    Resolve one workspace and inspect its independent storage locations.
 
     Input:
         name: Workspace identifier.
         resolved: Canonical Uriel storage paths.
 
     Output:
-        WorkspaceInfo for the requested workspace.
+        WorkspaceInfo describing source, state and build availability.
 
     Failures:
         Raises PathsError for invalid names or unsafe managed paths.
 
     Side effects:
-        None.
+        Reads filesystem metadata only.
     """
     workspace_name = validate_workspace_name(name)
     paths = workspace_paths(workspace_name, paths=resolved)
@@ -108,15 +120,71 @@ def _workspace_info(
         state=paths["state"],
         build_dir=paths["build_dir"],
         is_default=workspace_name == resolved.default_workspace,
-        exists=paths["workspace"].is_dir(),
+        root_exists=paths["root"].is_dir(),
+        source_exists=paths["workspace"].is_dir(),
+        state_exists=paths["state"].is_dir(),
+        build_exists=paths["build_dir"].is_dir(),
     )
+
+
+def _discover_workspace_names(resolved: UrielPaths) -> set[str]:
+    """
+    Discover workspace names from source roots and per-workspace state.
+
+    Input:
+        resolved: Canonical Uriel storage paths.
+
+    Output:
+        Set of workspace identifiers found in either storage location.
+
+    Failures:
+        Raises WorkspaceCommandError for unreadable storage roots or
+        symbolic-link entries.
+        Raises PathsError for unsafe workspace names.
+
+    Side effects:
+        Reads directory entries. Does not create directories.
+    """
+    discovered: set[str] = set()
+
+    for storage_root in (resolved.workspaces, resolved.targets):
+        if storage_root.is_symlink():
+            raise WorkspaceCommandError(
+                f"Workspace storage root is a symbolic link: {storage_root}"
+            )
+
+        if not storage_root.exists():
+            continue
+
+        if not storage_root.is_dir():
+            raise WorkspaceCommandError(
+                f"Workspace storage path is not a directory: {storage_root}"
+            )
+
+        try:
+            entries = sorted(storage_root.iterdir())
+        except OSError as exc:
+            raise WorkspaceCommandError(
+                f"Could not inspect workspace storage {storage_root}: {exc}"
+            ) from exc
+
+        for entry in entries:
+            if entry.is_symlink():
+                raise WorkspaceCommandError(
+                    f"Workspace storage contains a symbolic link: {entry}"
+                )
+
+            if entry.is_dir():
+                discovered.add(validate_workspace_name(entry.name))
+
+    return discovered
 
 
 def _discover_workspaces(
     resolved: UrielPaths,
 ) -> list[WorkspaceInfo]:
     """
-    Discover workspace directories under the configured workspace root.
+    Discover workspaces from source and state storage.
 
     Input:
         resolved: Canonical Uriel storage paths.
@@ -125,45 +193,22 @@ def _discover_workspaces(
         WorkspaceInfo records sorted by workspace name.
 
     Failures:
-        Raises WorkspaceCommandError if the workspace root cannot be read.
-        Raises PathsError if a discovered workspace has unsafe managed paths.
+        Propagates WorkspaceCommandError and PathsError.
 
     Side effects:
-        Reads the workspace directory.
+        Reads workspace and state directory entries.
     """
-    if not resolved.workspaces.exists():
-        return []
-
-    if resolved.workspaces.is_symlink():
-        raise WorkspaceCommandError(
-            f"Workspace storage root is a symbolic link: {resolved.workspaces}"
-        )
-
-    try:
-        entries = sorted(resolved.workspaces.iterdir())
-    except OSError as exc:
-        raise WorkspaceCommandError(
-            f"Could not inspect workspace storage: {exc}"
-        ) from exc
-
-    workspaces: list[WorkspaceInfo] = []
-
-    for entry in entries:
-        if entry.is_symlink() or not entry.is_dir():
-            continue
-
-        workspaces.append(
-            _workspace_info(entry.name, resolved)
-        )
-
-    return workspaces
+    return [
+        _workspace_info(name, resolved)
+        for name in sorted(_discover_workspace_names(resolved))
+    ]
 
 
 def _print_workspace_table(
     workspaces: Sequence[WorkspaceInfo],
 ) -> None:
     """
-    Print a compact table of discovered workspaces.
+    Print discovered workspaces with independent storage statuses.
 
     Input:
         workspaces: WorkspaceInfo records.
@@ -182,20 +227,23 @@ def _print_workspace_table(
         return
 
     print(
-        f"{'NAME':<22} {'STATUS':<12} {'DEFAULT':<9} "
-        f"{'SOURCE'}"
+        f"{'NAME':<20} {'SOURCE':<10} {'STATE':<10} "
+        f"{'BUILD':<10} {'DEFAULT'}"
     )
-    print("-" * 78)
+    print("-" * 70)
 
     for workspace in workspaces:
-        status = "ready" if workspace.exists else "incomplete"
+        source = "present" if workspace.source_exists else "absent"
+        state = "present" if workspace.state_exists else "absent"
+        build = "present" if workspace.build_exists else "absent"
         default = "yes" if workspace.is_default else "no"
 
         print(
-            f"{workspace.name:<22} "
-            f"{status:<12} "
-            f"{default:<9} "
-            f"{workspace.workspace}"
+            f"{workspace.name:<20} "
+            f"{source:<10} "
+            f"{state:<10} "
+            f"{build:<10} "
+            f"{default}"
         )
 
 
@@ -203,53 +251,64 @@ def _print_workspace_details(
     workspace: WorkspaceInfo,
     *,
     feature_root: Path,
+    resolved: UrielPaths,
 ) -> None:
     """
-    Print paths and plugin metadata for one workspace.
+    Print workspace storage status, paths and installed feature metadata.
 
     Input:
         workspace: Resolved workspace information.
         feature_root: Configured shared feature directory.
+        resolved: Canonical Uriel storage paths.
 
     Output:
         None.
 
     Failures:
-        Raises PluginError if workspace plugin metadata is malformed.
+        Raises PluginError for malformed plugin metadata.
 
     Side effects:
         Reads plugin metadata and writes to stdout.
     """
     print(f"Workspace: {workspace.name}")
     print(f"Default:   {'yes' if workspace.is_default else 'no'}")
-    print(f"Status:    {'ready' if workspace.exists else 'incomplete'}")
+    print()
+    print(
+        f"Source:    {'present' if workspace.source_exists else 'absent'}"
+    )
+    print(
+        f"State:     {'present' if workspace.state_exists else 'absent'}"
+    )
+    print(
+        f"Build:     {'present' if workspace.build_exists else 'absent'}"
+    )
     print()
     print(f"Root:      {workspace.root}")
     print(f"Source:    {workspace.workspace}")
     print(f"State:     {workspace.state}")
     print(f"Build:     {workspace.build_dir}")
 
-    if not workspace.exists:
+    if not workspace.source_exists:
         return
 
-    paths = {
-        "name": Path(workspace.name),
-        "root": workspace.root,
-        "workspace": workspace.workspace,
-        "state": workspace.state,
-        "plugins_state": workspace.state / "plugins.json",
-        "build_dir": workspace.build_dir,
-    }
+    paths = workspace_paths(
+        workspace.name,
+        paths=resolved,
+    )
 
     plugins = list_plugins(
         paths,
         feature_root=feature_root,
     )
 
-    installed = [plugin for plugin in plugins if plugin.installed]
+    installed = [
+        plugin
+        for plugin in plugins
+        if plugin.installed
+    ]
 
     print()
-    print(f"Installed plugins: {len(installed)}")
+    print(f"Installed features: {len(installed)}")
 
     if not installed:
         print("  None")
@@ -257,7 +316,13 @@ def _print_workspace_details(
 
     for plugin in installed:
         status = "enabled" if plugin.enabled else "disabled"
-        print(f"  {plugin.id:<20} {status}")
+        build_marker = (
+            " [rebuild required]"
+            if plugin.requires_build
+            else ""
+        )
+
+        print(f"  {plugin.id:<20} {status}{build_marker}")
 
 
 def _replace_default_workspace(
@@ -265,7 +330,7 @@ def _replace_default_workspace(
     config_path: Path,
 ) -> None:
     """
-    Update only [workspace].default while preserving unrelated TOML content.
+    Update [workspace].default while preserving unrelated TOML content.
 
     Input:
         name: Validated workspace identifier.
@@ -275,9 +340,9 @@ def _replace_default_workspace(
         None.
 
     Failures:
-        Raises WorkspaceCommandError if the expected table or key is missing.
-        Raises ConfigError if the resulting configuration is invalid.
-        Restores the original text if validation after writing fails.
+        Raises WorkspaceCommandError if the expected table or key is missing,
+        or if the updated configuration cannot be validated.
+        Restores original text after a failed write or validation.
 
     Side effects:
         Writes the Uriel configuration file.
@@ -289,42 +354,86 @@ def _replace_default_workspace(
             f"Could not read Uriel configuration {config_path}: {exc}"
         ) from exc
 
-    section_pattern = re.compile(
-        r"(?ms)(^\[workspace\][ \t]*\r?\n)(.*?)(?=^\[|\Z)"
-    )
-    section_match = section_pattern.search(original_text)
+    lines = original_text.splitlines(keepends=True)
 
-    if section_match is None:
+    workspace_section_start: int | None = None
+    workspace_section_end = len(lines)
+
+    for line_index, line in enumerate(lines):
+        stripped = line.strip()
+
+        if stripped == "[workspace]":
+            if workspace_section_start is not None:
+                raise WorkspaceCommandError(
+                    "Configuration contains duplicate [workspace] tables."
+                )
+
+            workspace_section_start = line_index
+            continue
+
+        if (
+            workspace_section_start is not None
+            and stripped.startswith("[")
+            and stripped.endswith("]")
+        ):
+            workspace_section_end = line_index
+            break
+
+    if workspace_section_start is None:
         raise WorkspaceCommandError(
             "Configuration is missing the [workspace] table."
         )
 
-    section_body = section_match.group(2)
+    default_line_index: int | None = None
 
-    default_pattern = re.compile(
-        r"(?m)^([ \t]*default[ \t]*=[ \t]*)[^\r\n]*"
-    )
+    for line_index in range(
+        workspace_section_start + 1,
+        workspace_section_end,
+    ):
+        stripped = lines[line_index].lstrip()
 
-    updated_body, replacements = default_pattern.subn(
-        lambda match: match.group(1) + json.dumps(name),
-        section_body,
-        count=1,
-    )
+        if stripped.startswith("#"):
+            continue
 
-    if replacements != 1:
+        if stripped.startswith("default") and "=" in stripped:
+            key = stripped.split("=", maxsplit=1)[0].strip()
+
+            if key == "default":
+                if default_line_index is not None:
+                    raise WorkspaceCommandError(
+                        "Configuration contains duplicate workspace.default keys."
+                    )
+
+                default_line_index = line_index
+
+    if default_line_index is None:
         raise WorkspaceCommandError(
             "Configuration is missing [workspace].default."
         )
 
-    updated_text = (
-        original_text[:section_match.start(2)]
-        + updated_body
-        + original_text[section_match.end(2):]
+    original_line = lines[default_line_index]
+    newline = (
+        "\r\n"
+        if original_line.endswith("\r\n")
+        else "\n"
+        if original_line.endswith("\n")
+        else ""
     )
+
+    indentation = original_line[
+        :len(original_line) - len(original_line.lstrip())
+    ]
+
+    lines[default_line_index] = (
+        f"{indentation}default = {json.dumps(name)}{newline}"
+    )
+
+    updated_text = "".join(lines)
 
     try:
         config_path.write_text(updated_text, encoding="utf-8")
         load_config(config_path)
+
     except (OSError, ConfigError) as exc:
         try:
             config_path.write_text(original_text, encoding="utf-8")
@@ -341,7 +450,7 @@ def _replace_default_workspace(
 
 def list_workspaces() -> int:
     """
-    List all discovered workspaces.
+    List discovered workspaces, including state-only workspaces.
 
     Input:
         None.
@@ -350,10 +459,10 @@ def list_workspaces() -> int:
         Exit code 0.
 
     Failures:
-        Propagates configuration and path errors.
+        Propagates configuration, path and discovery errors.
 
     Side effects:
-        Reads configuration and workspace directory entries.
+        Reads configuration and storage directories.
         Writes the workspace table to stdout.
     """
     context = _load_workspace_context()
@@ -365,7 +474,7 @@ def list_workspaces() -> int:
 
 def show_workspace(name: str) -> int:
     """
-    Show paths and installed plugin metadata for one workspace.
+    Show storage status and installed features for one workspace.
 
     Input:
         name: Workspace identifier.
@@ -387,6 +496,7 @@ def show_workspace(name: str) -> int:
     _print_workspace_details(
         workspace,
         feature_root=context.feature_root,
+        resolved=context.resolved,
     )
 
     return 0
@@ -394,17 +504,17 @@ def show_workspace(name: str) -> int:
 
 def set_default_workspace(name: str) -> int:
     """
-    Set the configured default to an existing workspace.
+    Set the configured default to a workspace with an existing source.
 
     Input:
-        name: Existing workspace identifier.
+        name: Workspace identifier.
 
     Output:
         Exit code 0.
 
     Failures:
-        Raises WorkspaceCommandError if the workspace source is missing.
-        Raises ConfigError or PathsError for invalid configuration.
+        Raises WorkspaceCommandError if the source checkout is missing.
+        Raises ConfigError or PathsError for invalid configuration or paths.
 
     Side effects:
         Updates [workspace].default in the Uriel config file.
@@ -412,9 +522,9 @@ def set_default_workspace(name: str) -> int:
     context = _load_workspace_context()
     workspace = _workspace_info(name, context.resolved)
 
-    if not workspace.exists:
+    if not workspace.source_exists:
         raise WorkspaceCommandError(
-            f"Cannot select a workspace that does not exist: {name}"
+            f"Cannot select a workspace without a source checkout: {name}"
         )
 
     _replace_default_workspace(
@@ -424,6 +534,43 @@ def set_default_workspace(name: str) -> int:
 
     print(f"Default workspace set to: {workspace.name}")
     return 0
+
+
+def _confirm_workspace_removal(
+    name: str,
+    *,
+    yes: bool,
+) -> bool:
+    """
+    Confirm destructive workspace removal.
+
+    Input:
+        name: Workspace identifier.
+        yes: Whether confirmation should be skipped.
+
+    Output:
+        True when removal is authorized.
+
+    Failures:
+        Raises WorkspaceCommandError when input is unavailable.
+
+    Side effects:
+        May read from stdin.
+    """
+    if yes:
+        return True
+
+    try:
+        reply = input(
+            f"Remove workspace '{name}' and its state? [y/N]: "
+        ).strip().lower()
+    except EOFError as exc:
+        raise WorkspaceCommandError(
+            "Cannot confirm workspace removal without interactive input. "
+            "Use --yes to authorize it explicitly."
+        ) from exc
+
+    return reply in {"y", "yes"}
 
 
 def _ledger_feature_ids(
@@ -445,7 +592,7 @@ def _ledger_feature_ids(
 
     Side effects:
         Reads and recovers the workspace ledger.
-        The integration lock may create the state directory and lock file.
+        Acquiring the integration lock may create the state directory.
     """
     context = IntegrationContext(
         workspace,
@@ -454,7 +601,6 @@ def _ledger_feature_ids(
     )
 
     return context.list_installed_features()
-
 
 
 def _remove_workspace_features(
@@ -473,22 +619,24 @@ def _remove_workspace_features(
         None.
 
     Failures:
-        Raises WorkspaceCommandError if a feature cannot be removed or
-        ledger contributions remain after cleanup.
+        Raises WorkspaceCommandError if feature cleanup fails or ledger
+        contributions remain afterward.
 
     Side effects:
-        Calls remove_plugin() for each relevant feature. Updates the
-        workspace ledger and plugins.json through existing core logic.
+        Removes feature integrations and updates plugin metadata.
     """
     workspace = paths["workspace"]
     state = paths["state"]
 
-    ledger_ids = set(_ledger_feature_ids(workspace, state))
+    ledger_ids = set(
+        _ledger_feature_ids(workspace, state)
+    )
 
     plugin_records = list_plugins(
         paths,
         feature_root=feature_root,
     )
+
     metadata_ids = {
         plugin.id
         for plugin in plugin_records
@@ -510,7 +658,7 @@ def _remove_workspace_features(
                 paths,
                 feature_root=feature_root,
             )
-        except Exception as exc:
+        except PluginError as exc:
             raise WorkspaceCommandError(
                 f"Could not remove feature {feature_id!r}: {exc}"
             ) from exc
@@ -526,6 +674,7 @@ def _remove_workspace_features(
             f"contains: {remaining}"
         )
 
+
 def remove_workspace(
     name: str,
     *,
@@ -536,25 +685,23 @@ def remove_workspace(
 
     Input:
         name: Workspace identifier.
-        yes: Skip the interactive confirmation prompt.
+        yes: Skip interactive confirmation when True.
 
     Output:
         Exit code 0 on successful removal or when nothing exists.
+        Exit code 1 when confirmation is declined.
 
     Failures:
         Refuses to remove the configured default workspace.
-        Raises WorkspaceCommandError if feature cleanup or filesystem
-        removal fails. A failed feature cleanup leaves the workspace
-        source and state directories in place.
+        Raises WorkspaceCommandError if cleanup or filesystem removal fails.
 
     Side effects:
-        Calls remove_plugin() for ledger-owned and installed features.
-        Deletes the workspace root and its per-workspace state directory.
-        Preserves the external build cache, pristine upstream, shared
-        feature directory, and shared ccache.
+        Removes workspace integrations and deletes its source root and state.
+        Preserves external build caches, pristine upstream, shared features
+        and shared ccache.
     """
-    context = _load_workspace_context()
-    workspace = _workspace_info(name, context.resolved)
+    command_context = _load_workspace_context()
+    workspace = _workspace_info(name, command_context.resolved)
 
     if workspace.is_default:
         raise WorkspaceCommandError(
@@ -562,44 +709,31 @@ def remove_workspace(
             "Set another workspace as default first."
         )
 
-    if workspace.root.is_symlink() or workspace.state.is_symlink():
-        raise WorkspaceCommandError(
-            "Refusing to remove a workspace with a symlinked root or state path."
-        )
-
-    if workspace.workspace.is_symlink():
-        raise WorkspaceCommandError(
-            f"Refusing to remove a symlinked workspace source: {workspace.workspace}"
-        )
-
-    root_exists = workspace.root.is_dir()
-    state_exists = workspace.state.is_dir()
-
-    if not root_exists and not state_exists:
+    if not workspace.root.exists() and not workspace.state.exists():
         print(f"Workspace does not exist: {workspace.name}")
         return 0
 
-    if not yes:
-        reply = input(
-            f"Remove workspace '{workspace.name}' and its state? [y/N]: "
-        ).strip().lower()
+    if not _confirm_workspace_removal(
+        workspace.name,
+        yes=yes,
+    ):
+        print("Aborted.")
+        return 1
 
-        if reply not in {"y", "yes"}:
-            print("Aborted.")
-            return 1
-
-    if workspace.exists:
+    if workspace.source_exists:
         paths = workspace_paths(
             workspace.name,
-            paths=context.resolved,
+            paths=command_context.resolved,
         )
 
         print(f"Removing workspace: {workspace.name}")
+
         _remove_workspace_features(
             paths,
-            feature_root=context.feature_root,
+            feature_root=command_context.feature_root,
         )
-    elif state_exists:
+
+    elif workspace.state_exists:
         print(
             "Workspace source is already missing. "
             "Removing its orphaned per-workspace state."
@@ -607,20 +741,260 @@ def remove_workspace(
     else:
         print("Workspace source is missing.")
 
+    # Ledger cleanup can create state files, so inspect both targets again.
+    if workspace.root.is_symlink() or workspace.state.is_symlink():
+        raise WorkspaceCommandError(
+            "Refusing to remove a workspace whose root or state "
+            "became a symbolic link."
+        )
+
     try:
-        if root_exists:
+        if workspace.root.exists():
+            if not workspace.root.is_dir():
+                raise WorkspaceCommandError(
+                    f"Workspace root is not a directory: {workspace.root}"
+                )
+
             shutil.rmtree(workspace.root)
 
-        if state_exists:
+        if workspace.state.exists():
+            if not workspace.state.is_dir():
+                raise WorkspaceCommandError(
+                    f"Workspace state is not a directory: {workspace.state}"
+                )
+
             shutil.rmtree(workspace.state)
 
     except OSError as exc:
         raise WorkspaceCommandError(
-            f"Could not finish removing workspace {workspace.name!r}: {exc}"
+            f"Could not finish removing workspace "
+            f"{workspace.name!r}: {exc}"
         ) from exc
 
     print(f"Removed workspace: {workspace.name}")
     print(f"Preserved build cache: {workspace.build_dir}")
+
+    return 0
+
+
+def _replay_enabled_features(
+    staging_paths: dict[str, Path],
+    *,
+    feature_root: Path,
+) -> list[PluginInfo]:
+    """
+    Reinstall and verify previously enabled features in a staged workspace.
+
+    Input:
+        staging_paths: Workspace and state paths supplied by rebuild_workspace.
+        feature_root: Configured shared feature directory.
+
+    Output:
+        Installed feature records after replay.
+
+    Failures:
+        Propagates PluginError and integration failures.
+
+    Side effects:
+        Installs enabled features into the staged workspace and state.
+    """
+    previous_features = list_plugins(
+        staging_paths,
+        feature_root=feature_root,
+    )
+
+    enabled_features = [
+        feature
+        for feature in previous_features
+        if feature.installed and feature.enabled
+    ]
+
+    if not enabled_features:
+        print("No enabled features need replay.")
+        return []
+
+    print("\nReplaying enabled features:")
+
+    for feature in enabled_features:
+        install_plugin(
+            feature.id,
+            staging_paths,
+            feature_root=feature_root,
+        )
+
+        verify_plugin(
+            feature.id,
+            staging_paths,
+            feature_root=feature_root,
+        )
+
+        print(f"  Replayed and verified: {feature.id}")
+
+    return list_plugins(
+        staging_paths,
+        feature_root=feature_root,
+    )
+
+
+def _confirm_workspace_update(
+    name: str,
+    *,
+    yes: bool,
+) -> bool:
+    """
+    Confirm replacement of an existing workspace before updating it.
+
+    Input:
+        name: Workspace identifier.
+        yes: Whether confirmation should be skipped.
+
+    Output:
+        True when replacement is authorized.
+
+    Failures:
+        Raises WorkspaceCommandError when interactive input is unavailable.
+
+    Side effects:
+        May read from stdin.
+    """
+    if yes:
+        return True
+
+    print(
+        "\nWARNING: Updating this workspace replaces its source checkout "
+        "and integration state."
+    )
+    print("Enabled features will be replayed from the configured feature source.")
+
+    try:
+        reply = input(
+            f"Update workspace '{name}'? [y/N]: "
+        ).strip().lower()
+    except EOFError as exc:
+        raise WorkspaceCommandError(
+            "Cannot confirm workspace update without interactive input. "
+            "Use --yes to authorize it explicitly."
+        ) from exc
+
+    return reply in {"y", "yes"}
+
+
+def update_workspace(
+    name: str,
+    *,
+    yes: bool = False,
+    build_type: str = DEFAULT_BUILD_TYPE,
+) -> int:
+    """
+    Refresh upstream and rebuild exactly one existing workspace.
+
+    Input:
+        name: Workspace identifier.
+        yes: Skip destructive-operation confirmation when True.
+        build_type: CMake build configuration used when enabled features
+                    require compilation.
+
+    Output:
+        Exit code 0 on success, or 1 when confirmation is declined.
+
+    Failures:
+        Raises WorkspaceCommandError if the workspace source is missing.
+        Propagates upstream, workspace, feature and build failures.
+
+    Side effects:
+        Updates the shared upstream checkout.
+        Replaces only the selected workspace and its state.
+        Replays previously enabled features.
+        Builds the selected workspace if an enabled feature requires it.
+        Does not remove or clean the external ccache.
+    """
+    if not build_type.strip():
+        raise WorkspaceCommandError("Build type cannot be empty.")
+
+    command_context = _load_workspace_context()
+    workspace = _workspace_info(name, command_context.resolved)
+
+    if not workspace.source_exists:
+        raise WorkspaceCommandError(
+            f"Cannot update a workspace without a source checkout: "
+            f"{workspace.name}"
+        )
+
+    if not _confirm_workspace_update(
+        workspace.name,
+        yes=yes,
+    ):
+        print("Update cancelled.")
+        return 1
+
+    config = load_config()
+    paths = workspace_paths(
+        workspace.name,
+        paths=command_context.resolved,
+    )
+
+    print("\n=== Refreshing Caelestia Upstream ===")
+
+    upstream_manifest, upstream_changed = update_upstream(
+        command_context.resolved.upstream,
+        command_context.resolved.upstream_manifest,
+        config=config,
+    )
+
+    print(f"Upstream commit: {upstream_manifest['commit']}")
+
+    if upstream_changed:
+        print("Upstream changed.")
+    else:
+        print("Upstream is already current.")
+
+    replayed_features: list[PluginInfo] = []
+
+    def replay(staging_paths: dict[str, Path]) -> None:
+        nonlocal replayed_features
+
+        replayed_features = _replay_enabled_features(
+            staging_paths,
+            feature_root=command_context.feature_root,
+        )
+
+    print(f"\n=== Updating Workspace: {workspace.name} ===")
+
+    rebuild_workspace(
+        paths,
+        replay,
+        config=config,
+    )
+
+    print(f"Workspace updated: {workspace.workspace}")
+
+    requires_build = any(
+        feature.installed
+        and feature.enabled
+        and feature.requires_build
+        for feature in replayed_features
+    )
+
+    if requires_build:
+        print("\n=== Rebuilding Feature Dependencies ===")
+
+        build_directory = build_workspace(
+            workspace.workspace,
+            build_dir=workspace.build_dir,
+            build_type=build_type,
+            clean=False,
+        )
+
+        print(f"Build completed: {build_directory}")
+    else:
+        print("\nNo enabled features require a C++ rebuild.")
+
+    print("\n=== Workspace Update Complete ===")
+    print(f"Workspace: {workspace.name}")
+    print(f"Upstream:  {upstream_manifest['commit']}")
+    print(f"Source:    {workspace.workspace}")
+    print(f"Build:     {workspace.build_dir}")
+
     return 0
 
 
@@ -644,6 +1018,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="uriel workspace",
         description="Discover and manage Uriel workspaces.",
     )
+
     subparsers = parser.add_subparsers(
         dest="workspace_command",
         required=True,
@@ -680,6 +1055,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip confirmation",
     )
 
+    update_parser = subparsers.add_parser(
+        "update",
+        help="Refresh upstream and rebuild one workspace",
+    )
+    update_parser.add_argument("name")
+    update_parser.add_argument(
+        "-y",
+        "--yes",
+        action="store_true",
+        help="Skip confirmation before replacing the workspace",
+    )
+    update_parser.add_argument(
+        "--build-type",
+        default=DEFAULT_BUILD_TYPE,
+        metavar="TYPE",
+        help=f"CMake build type (default: {DEFAULT_BUILD_TYPE}).",
+    )
+
     return parser
 
 
@@ -694,7 +1087,7 @@ def run(argv: Sequence[str] | None = None) -> int:
         Command exit code.
 
     Failures:
-        Propagates WorkspaceCommandError and core errors to the caller.
+        Propagates command and core errors to the caller.
 
     Side effects:
         Depends on the selected workspace operation.
@@ -717,7 +1110,16 @@ def run(argv: Sequence[str] | None = None) -> int:
             yes=args.yes,
         )
 
-    parser.error(f"Unknown workspace command: {args.workspace_command}")
+    if args.workspace_command == "update":
+        return update_workspace(
+            args.name,
+            yes=args.yes,
+            build_type=args.build_type,
+        )
+
+    parser.error(
+        f"Unknown workspace command: {args.workspace_command}"
+    )
     return 2
 
 
@@ -739,12 +1141,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
     try:
         return run(argv)
+
     except (
         WorkspaceCommandError,
         ConfigError,
         PathsError,
+        UpstreamError,
+        WorkspaceError,
         PluginError,
         IntegrationError,
+        BuildError,
+        OSError,
     ) as exc:
         print(f"Workspace error: {exc}", file=sys.stderr)
         return 1

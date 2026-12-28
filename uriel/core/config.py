@@ -1,5 +1,6 @@
 
 
+
 from __future__ import annotations
 
 import os
@@ -39,11 +40,12 @@ branch = "main"
 url = ""
 branch = "main"
 
+
 [paths]
-upstream = "~/.local/share/uriel/upstream"
-workspaces = "~/.local/share/uriel/workspaces"
+upstream = "~/felt/tests/upstream/caelestia"
+workspaces = "~/felt/tests/workspaces"
 features = "~/.local/share/uriel/features"
-builds = "~/.cache/uriel/builds"
+builds = "~/felt/tests/builds"
 targets = "~/.local/state/uriel/targets"
 
 [workspace]

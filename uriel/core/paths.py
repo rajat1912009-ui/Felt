@@ -1,5 +1,7 @@
 
 
+
+
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -207,7 +209,7 @@ def workspace_paths(
 
 def create_storage_directories(paths: UrielPaths) -> None:
     """
-    Explicitly create Uriel-managed storage directories.
+    Create Uriel-managed storage directories.
 
     Input:
         paths: Resolved UrielPaths instance.
@@ -220,11 +222,11 @@ def create_storage_directories(paths: UrielPaths) -> None:
         be created.
 
     Side effects:
-        Creates Uriel's storage directories. Does not create the Caelestia
-        runtime configuration directory or modify existing files.
+        Creates storage directories. Upstream acquisition owns creation
+        of the actual upstream checkout.
     """
     directories = (
-        paths.upstream,
+        paths.upstream.parent,
         paths.workspaces,
         paths.features,
         paths.builds,

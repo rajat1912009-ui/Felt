@@ -975,11 +975,32 @@ class IntegrationContext:
     # ------------------------------------------------------------------
     # Ledger and locking
     # ------------------------------------------------------------------
-
-
     @contextmanager
     def _lock(self) -> Iterator[None]:
-        self.state_home.mkdir(parents=True, exist_ok=True)
+        """
+        Acquire the exclusive integration-state lock.
+
+        Input:
+            None. Uses this context's configured state directory.
+
+        Output:
+            A context manager yielding while the lock is held.
+
+        Failures:
+            Raises IntegrationError if the state directory, lock file,
+            or flock operation cannot be accessed.
+
+        Side effects:
+            Creates the state directory and lock file when necessary.
+            Releases the lock after the protected operation completes.
+        """
+        try:
+            self.state_home.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise IntegrationError(
+                f"Could not create integration state directory "
+                f"{self.state_home}: {exc}"
+            ) from exc
 
         if self.lock_path.is_symlink():
             raise IntegrationError(
@@ -987,16 +1008,26 @@ class IntegrationContext:
             )
 
         try:
-            with self.lock_path.open("a+b") as stream:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-                try:
-                    yield
-                finally:
-                    fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+            stream = self.lock_path.open("a+b")
         except OSError as exc:
             raise IntegrationError(
-                f"Could not use integration lock {self.lock_path}: {exc}"
+                f"Could not open integration lock {self.lock_path}: {exc}"
             ) from exc
+
+        with stream:
+            try:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            except OSError as exc:
+                raise IntegrationError(
+                    f"Could not acquire integration lock "
+                    f"{self.lock_path}: {exc}"
+                ) from exc
+
+            try:
+                yield
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
 
     # ------------------------------------------------------------------
     # Transaction engine (journaled atomic commit + rollback)
@@ -1309,46 +1340,6 @@ class IntegrationContext:
         except FileNotFoundError:
             return False, None
         return True, sha256(data)
-
-
-def has_contribution(
-    self,
-    relative_path: str,
-    *,
-    excluding_feature: str | None = None,
-) -> bool:
-    """Check whether a feature owns a contribution at a relative path.
-
-    Args:
-        relative_path: Target-relative contribution path.
-        excluding_feature: Optional feature ID to ignore.
-
-    Returns:
-        True if a matching contribution exists.
-
-    Raises:
-        IntegrationError: If the ledger cannot be read or recovered.
-
-    Side effects:
-        Acquires the integration lock and recovers interrupted transactions.
-    """
-    with self._lock():
-        self._recover_locked()
-        ledger, _ = self._read_ledger()
-
-        return any(
-            contribution["path"] == relative_path
-            and contribution["feature"] != excluding_feature
-            for contribution in ledger["contributions"]
-        )
-
-
-
-
-
-
-
-
 
 
 

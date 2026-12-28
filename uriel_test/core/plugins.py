@@ -5,11 +5,15 @@ import json
 import re
 import sys
 import tomllib
+import fcntl
 
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import ModuleType
 from typing import Any
+
+from contextlib import contextmanager
+from typing import Any, Iterator 
 
 from .integration import IntegrationContext
 from .ledger import atomic_write
@@ -195,6 +199,58 @@ def _validate_metadata(metadata: Any, *, feature_id: str) -> dict[str, Any]:
 # Persistent plugin state
 # ---------------------------------------------------------------------------
 
+@contextmanager
+def _plugins_state_lock(state_file: Path) -> Iterator[None]:
+    """
+    Serialize read-modify-write operations on one workspace's plugin state.
+
+    Input:
+        state_file: Path to the workspace's plugins.json.
+
+    Output:
+        A context manager yielding while the metadata lock is held.
+
+    Failures:
+        Raises PluginError if the lock directory or file cannot be accessed.
+
+    Side effects:
+        Creates the parent directory and plugins.lock file when necessary.
+    """
+    lock_path = state_file.with_name("plugins.lock")
+
+    try:
+        state_file.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise PluginError(
+            f"Could not create plugin state directory "
+            f"{state_file.parent}: {exc}"
+        ) from exc
+
+    if lock_path.is_symlink():
+        raise PluginError(
+            f"Plugin state lock must not be a symlink: {lock_path}"
+        )
+
+    try:
+        stream = lock_path.open("a+b")
+    except OSError as exc:
+        raise PluginError(
+            f"Could not open plugin state lock {lock_path}: {exc}"
+        ) from exc
+
+    with stream:
+        try:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+        except OSError as exc:
+            raise PluginError(
+                f"Could not acquire plugin state lock {lock_path}: {exc}"
+            ) from exc
+
+        try:
+            yield
+        finally:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
 def _read_plugins_state(state_file: Path) -> dict[str, Any]:
     """
     Read and validate the plugin state file.
@@ -272,7 +328,7 @@ def _set_plugin_record(
     enabled: bool,
 ) -> None:
     """
-    Update one plugin's state record.
+    Update one plugin's persistent state record.
 
     Input:
         paths: Workspace path dictionary.
@@ -285,20 +341,95 @@ def _set_plugin_record(
         None.
 
     Failures:
-        Raises PluginError if the state file cannot be read.
+        Raises PluginError if the state cannot be read or updated.
 
     Side effects:
-        Atomically updates plugins.json.
+        Serializes and atomically updates plugins.json.
     """
-    state = _read_plugins_state(paths["plugins_state"])
+    state_file = paths["plugins_state"]
 
-    state["plugins"][feature_id] = {
-        **metadata,
-        "installed": installed,
-        "enabled": enabled,
-    }
+    with _plugins_state_lock(state_file):
+        state = _read_plugins_state(state_file)
 
-    _write_plugins_state(paths["plugins_state"], state)
+        state["plugins"][feature_id] = {
+            **metadata,
+            "installed": installed,
+            "enabled": enabled,
+        }
+
+        _write_plugins_state(state_file, state)
+
+
+
+def _remove_plugin_record(
+    paths: dict[str, Path],
+    feature_id: str,
+) -> None:
+    """
+    Remove one plugin's persistent metadata record.
+
+    Input:
+        paths: Workspace path dictionary.
+        feature_id: Feature identifier.
+
+    Output:
+        None.
+
+    Failures:
+        Raises PluginError if the state cannot be read or updated.
+
+    Side effects:
+        Serializes and atomically updates plugins.json.
+    """
+    state_file = paths["plugins_state"]
+
+    with _plugins_state_lock(state_file):
+        state = _read_plugins_state(state_file)
+        state["plugins"].pop(feature_id, None)
+        _write_plugins_state(state_file, state)
+
+
+def _set_plugin_enabled(
+    paths: dict[str, Path],
+    feature_id: str,
+    *,
+    enabled: bool,
+) -> None:
+    """
+    Update the enabled flag of an installed plugin.
+
+    Input:
+        paths: Workspace path dictionary.
+        feature_id: Feature identifier.
+        enabled: Desired enabled state.
+
+    Output:
+        None.
+
+    Failures:
+        Raises PluginError if the feature has no installed metadata record.
+
+    Side effects:
+        Serializes and atomically updates plugins.json.
+    """
+    state_file = paths["plugins_state"]
+
+    with _plugins_state_lock(state_file):
+        state = _read_plugins_state(state_file)
+        record = state["plugins"].get(feature_id)
+
+        if record is None or not record.get("installed", False):
+            raise PluginError(
+                f"Cannot update enabled state for uninstalled feature: "
+                f"{feature_id}"
+            )
+
+        record["enabled"] = enabled
+        _write_plugins_state(state_file, state)
+
+
+
+
 
 
 # ---------------------------------------------------------------------------
@@ -1026,7 +1157,6 @@ def verify_plugin(
         state_home=state_home,
     ).verify()
 
-
 def remove_plugin(
     feature_id: str,
     paths: dict[str, Path],
@@ -1062,9 +1192,7 @@ def remove_plugin(
     )
 
     if feature_id not in context.list_installed_features():
-        state = _read_plugins_state(paths["plugins_state"])
-        state["plugins"].pop(feature_id, None)
-        _write_plugins_state(paths["plugins_state"], state)
+        _remove_plugin_record(paths, feature_id)
         return
 
     feature_dir = None
@@ -1072,7 +1200,7 @@ def remove_plugin(
     try:
         feature_dir = _feature_directory(feature_id, feature_root)
     except PluginError:
-        # A feature may have been removed from disk after installation.
+        # An installed feature may have been removed from disk.
         pass
 
     removed_by_feature = False
@@ -1093,10 +1221,7 @@ def remove_plugin(
         state_home=state_home,
     )
 
-    state = _read_plugins_state(paths["plugins_state"])
-    state["plugins"].pop(feature_id, None)
-    _write_plugins_state(paths["plugins_state"], state)
-
+    _remove_plugin_record(paths, feature_id)
 
 def disable_plugin(
     feature_id: str,
@@ -1167,9 +1292,11 @@ def disable_plugin(
         state_home=state_home,
     )
 
-    state["plugins"][feature_id]["enabled"] = False
-    _write_plugins_state(paths["plugins_state"], state)
-
+    _set_plugin_enabled(
+        paths,
+        feature_id,
+        enabled=False,
+    )
 
 def enable_plugin(
     feature_id: str,

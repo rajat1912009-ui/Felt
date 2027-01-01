@@ -24,6 +24,7 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "stop": ("uriel.commands.stop", "main"),
     "cli": ("uriel.commands.cli", "main"),
     "master-install": ("uriel.commands.master_installer", "main"),
+    "master-update": ("uriel.commands.master_updater", "main"),
 }
 
 

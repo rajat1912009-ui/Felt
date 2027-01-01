@@ -19,6 +19,9 @@ COMMANDS: dict[str, tuple[str, str]] = {
     "update": ("uriel.commands.updater", "main"),
     "workspace": ("uriel.commands.workspace", "run"),
     "plugin": ("uriel.commands.plugin", "main"),
+    "build": ("uriel.commands.build", "main"),
+    "start": ("uriel.commands.start", "main"),
+    "stop": ("uriel.commands.stop", "main"),
 }
 
 

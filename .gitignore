@@ -15,3 +15,6 @@ build/
 *.swp
 .vscode/
 .idea/
+
+# user files
+*source.txt/

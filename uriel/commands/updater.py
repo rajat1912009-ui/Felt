@@ -15,7 +15,7 @@ from uriel.core.integration import IntegrationError
 from uriel.core.paths import PathsError
 from uriel.core.plugins import PluginError, list_plugins
 from uriel.core.preflight import PreflightReport, run_preflight
-from uriel.core.upstream import UpstreamError, update_upstream
+from uriel.core.upstream import UpstreamError, run_git, update_upstream
 from uriel.core.workspace import WorkspaceError, rebuild_workspace
 
 from .installer import (
@@ -42,7 +42,7 @@ class UpdateOptions:
     Inputs:
         workspace: Managed workspace identifier, or None for the default.
         config_path: Optional Uriel TOML configuration path.
-        build: Force, suppress, or automatically determine compilation.
+        build: Force, suppress, or leave compilation disabled.
         clean_build: Remove this workspace's build directory before building.
         build_type: CMake build configuration.
 
@@ -128,14 +128,14 @@ def _get_build_requirement(
 def _validate_update_preflight(
     report: PreflightReport,
     *,
-    requires_build: bool,
+    build_requested: bool,
 ) -> None:
     """
     Validate host tools required by the planned update.
 
     Input:
         report: Read-only environment report.
-        requires_build: Whether automatic compilation may be required.
+        build_requested: Whether the user explicitly requested compilation.
 
     Output:
         None.
@@ -146,9 +146,82 @@ def _validate_update_preflight(
     Side effects:
         None.
     """
-    stages = ("upstream", "build") if requires_build else ("upstream",)
+    stages = (
+        ("upstream", "build")
+        if build_requested
+        else ("upstream",)
+    )
 
     _validate_preflight(report, stages)
+
+
+def _workspace_matches_upstream(
+    paths: dict[str, Path],
+    *,
+    upstream_commit: str,
+    config,
+) -> bool:
+    """
+    Determine whether the workspace is based on the current upstream revision.
+
+    The copied Git checkout retains its original HEAD. Feature integrations
+    modify the working tree but do not need to change that commit.
+
+    Input:
+        paths: Canonical workspace path mapping.
+        upstream_commit: Verified upstream commit identifier.
+        config: Validated Uriel configuration.
+
+    Output:
+        True when workspace remote, branch, and HEAD match configured upstream.
+        False when Git metadata is missing or the workspace is outdated.
+
+    Failures:
+        Raises UpdaterError for symlinked Git metadata.
+        Propagates UpstreamError when existing Git metadata is invalid.
+
+    Side effects:
+        Reads workspace Git metadata.
+    """
+    workspace = paths["workspace"]
+    git_metadata = workspace / ".git"
+
+    if git_metadata.is_symlink():
+        raise UpdaterError(
+            f"Workspace Git metadata must not be a symlink: {git_metadata}"
+        )
+
+    if not git_metadata.exists():
+        return False
+
+    remote = run_git(
+        "remote",
+        "get-url",
+        "origin",
+        cwd=workspace,
+    )
+
+    expected_remote = config.shell_source.url
+
+    if remote.rstrip("/") != expected_remote.rstrip("/"):
+        return False
+
+    branch = run_git(
+        "branch",
+        "--show-current",
+        cwd=workspace,
+    )
+
+    if branch != config.shell_source.branch:
+        return False
+
+    workspace_commit = run_git(
+        "rev-parse",
+        "HEAD",
+        cwd=workspace,
+    )
+
+    return workspace_commit == upstream_commit
 
 
 def _rebuild_updated_workspace(
@@ -175,7 +248,7 @@ def _rebuild_updated_workspace(
     Side effects:
         Replaces the workspace and its integration state transactionally.
     """
-    print("\n=== Rebuilding Updated Workspace ===")
+    print("\n=== Reconciling Workspace ===")
 
     rebuild_workspace(
         paths,
@@ -186,12 +259,12 @@ def _rebuild_updated_workspace(
         config=config,
     )
 
-    print("Workspace migration completed successfully.")
+    print("Workspace reconciliation completed successfully.")
 
 
 def _run_update(options: UpdateOptions) -> int:
     """
-    Execute the upstream update and workspace migration.
+    Execute upstream update and reconcile the selected workspace when needed.
 
     Input:
         options: Validated updater options.
@@ -203,8 +276,8 @@ def _run_update(options: UpdateOptions) -> int:
         Expected core errors are reported with their original context.
 
     Side effects:
-        May replace the pristine upstream checkout, rebuild the workspace,
-        replay enabled features, and compile C++ plugins.
+        May replace pristine upstream, reconcile the selected workspace,
+        replay enabled features, and explicitly requested compilation.
     """
     config, resolved_paths, paths = _load_install_context(options)
 
@@ -225,60 +298,52 @@ def _run_update(options: UpdateOptions) -> int:
         feature_root=resolved_paths.features,
     )
 
+    build_requested = (
+        options.build is True
+        or options.clean_build
+    )
+
     preflight = run_preflight()
     _print_preflight(preflight)
 
-    potential_build = (
-        options.build is True
-        or options.clean_build
-        or (options.build is None and requires_build)
-    )
-
     _validate_update_preflight(
         preflight,
-        requires_build=potential_build,
+        build_requested=build_requested,
     )
 
     print("\n=== Updating Upstream ===")
 
-    manifest, changed = update_upstream(
+    manifest, upstream_changed = update_upstream(
         paths["upstream"],
         paths["upstream_manifest"],
         config=config,
     )
 
-    commit = manifest.get("commit", "unknown")
+    upstream_commit = manifest["commit"]
 
-    if not changed:
-        print(f"Upstream is already up to date ({commit[:12]}).")
+    if upstream_changed:
+        print(f"Upstream updated to {upstream_commit[:12]}.")
+    else:
+        print(f"Upstream is already current ({upstream_commit[:12]}).")
 
-        if options.build is True or options.clean_build:
-            _build_workspace(
-                paths,
-                build_type=options.build_type,
-                clean=options.clean_build,
-            )
-
-        return 0
-
-    print(f"Upstream updated to {commit[:12]}.")
-
-    _rebuild_updated_workspace(
+    workspace_current = _workspace_matches_upstream(
         paths,
+        upstream_commit=upstream_commit,
         config=config,
-        feature_root=resolved_paths.features,
     )
 
-    should_build = (
-        options.build is True
-        or options.clean_build
-        or (
-            options.build is None
-            and requires_build
+    if workspace_current:
+        print("Workspace already matches the current upstream revision.")
+    else:
+        print("Workspace requires reconciliation.")
+
+        _rebuild_updated_workspace(
+            paths,
+            config=config,
+            feature_root=resolved_paths.features,
         )
-    )
 
-    if should_build:
+    if build_requested:
         _build_workspace(
             paths,
             build_type=options.build_type,
@@ -385,7 +450,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--no-build",
         dest="build",
         action="store_false",
-        help="Suppress automatic compilation after migration.",
+        help="Suppress compilation after migration.",
     )
 
     parser.set_defaults(build=None)

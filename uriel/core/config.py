@@ -1,6 +1,5 @@
 
 
-
 from __future__ import annotations
 
 import os
@@ -17,12 +16,14 @@ from urllib.parse import urlparse
 # ---------------------------------------------------------------------------
 
 HOME = Path.home()
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+TEST_ROOT = PROJECT_ROOT / "tests"
 
 DEFAULT_CONFIG_PATH = HOME / ".config" / "uriel" / "config.toml"
 
-DEFAULT_CONFIG_TEXT = """\
+DEFAULT_CONFIG_TEXT = f"""\
 # Uriel configuration
-# Paths are fixed user-local paths. Environment-based XDG relocation is not used.
+# Uriel-managed storage is contained in the repository's tests/ directory.
 
 [sources.shell]
 url = "https://github.com/caelestia-dots/shell.git"
@@ -40,13 +41,12 @@ branch = "main"
 url = ""
 branch = "main"
 
-
 [paths]
-upstream = "~/felt/tests/upstream/caelestia"
-workspaces = "~/felt/tests/workspaces"
-features = "~/.local/share/uriel/features"
-builds = "~/felt/tests/builds"
-targets = "~/.local/state/uriel/targets"
+upstream = "{TEST_ROOT}/upstream/caelestia"
+workspaces = "{TEST_ROOT}/workspaces"
+features = "{TEST_ROOT}/features"
+builds = "{TEST_ROOT}/builds"
+targets = "{TEST_ROOT}/targets"
 
 [workspace]
 default = "default"
@@ -70,7 +70,7 @@ class RepositorySource:
 
 @dataclass(frozen=True, slots=True)
 class StorageConfig:
-    """User-local storage locations configured by Uriel."""
+    """Configured storage paths retained for configuration compatibility."""
 
     upstream: str
     workspaces: str
@@ -133,10 +133,10 @@ def _require_table(
         location: Human-readable configuration location.
 
     Output:
-        The requested dictionary.
+        Requested dictionary.
 
     Failures:
-        Raises ConfigError if the table is missing or has the wrong type.
+        Raises ConfigError if the table is missing or incorrectly typed.
 
     Side effects:
         None.
@@ -156,7 +156,7 @@ def _validate_keys(
     location: str,
 ) -> None:
     """
-    Reject unknown keys to catch configuration spelling mistakes.
+    Reject unknown configuration keys.
 
     Input:
         table: Parsed TOML table.
@@ -167,7 +167,7 @@ def _validate_keys(
         None.
 
     Failures:
-        Raises ConfigError when an unknown key is present.
+        Raises ConfigError when unknown keys are present.
 
     Side effects:
         None.
@@ -192,14 +192,14 @@ def _require_string(
     Input:
         table: Parsed TOML table.
         key: Required field name.
-        location: Human-readable table location.
+        location: Human-readable configuration location.
         allow_empty: Whether an empty string is accepted.
 
     Output:
-        A validated string.
+        Validated string.
 
     Failures:
-        Raises ConfigError for missing, incorrectly typed, or invalid values.
+        Raises ConfigError for missing or incorrectly typed values.
 
     Side effects:
         None.
@@ -271,7 +271,7 @@ def _validate_path_string(value: str, *, location: str) -> str:
         location: Human-readable configuration location.
 
     Output:
-        The original path string, normalized only for surrounding whitespace.
+        Original path string.
 
     Failures:
         Raises ConfigError if the expanded path is not absolute.
@@ -291,13 +291,16 @@ def _validate_path_string(value: str, *, location: str) -> str:
 
 def _parse_paths(table: dict[str, Any]) -> StorageConfig:
     """
-    Validate all Uriel-managed storage paths.
+    Validate configured storage path fields.
+
+    These fields remain in the schema for compatibility. Canonical storage
+    locations are resolved by core.paths beneath the repository tests root.
 
     Input:
         Parsed TOML [paths] table.
 
     Output:
-        StorageConfig containing the configured path strings.
+        StorageConfig containing validated path strings.
 
     Failures:
         Raises ConfigError for missing, unknown, or relative paths.
@@ -316,27 +319,6 @@ def _parse_paths(table: dict[str, Any]) -> StorageConfig:
         for key in sorted(allowed)
     }
 
-    resolved = {
-        key: Path(value).expanduser().resolve(strict=False)
-        for key, value in values.items()
-    }
-
-    for first_name, first_path in resolved.items():
-        for second_name, second_path in resolved.items():
-            if first_name >= second_name:
-                continue
-
-            if (
-                first_path == second_path
-                or first_path in second_path.parents
-                or second_path in first_path.parents
-            ):
-                raise ConfigError(
-                    "Storage paths must not overlap: "
-                    f"paths.{first_name}={first_path} and "
-                    f"paths.{second_name}={second_path}"
-                )
-
     return StorageConfig(**values)
 
 
@@ -351,7 +333,7 @@ def _parse_workspace(table: dict[str, Any]) -> WorkspaceConfig:
         WorkspaceConfig containing a safe workspace name.
 
     Failures:
-        Raises ConfigError for empty names or path-like names.
+        Raises ConfigError for empty or path-like names.
 
     Side effects:
         None.
@@ -405,13 +387,13 @@ def ensure_config_file(
     Create the default configuration if it does not already exist.
 
     Input:
-        config_path: Destination path. Defaults to ~/.config/uriel/config.toml.
+        config_path: Destination path.
 
     Output:
-        The resolved configuration file path.
+        Resolved configuration file path.
 
     Failures:
-        Raises ConfigError if creation fails.
+        Raises ConfigError if creation or writing fails.
 
     Side effects:
         Creates parent directories and a new configuration file.
@@ -470,7 +452,7 @@ def load_config(
         config_path: Configuration file path.
 
     Output:
-        A fully validated immutable UrielConfig.
+        Fully validated immutable UrielConfig.
 
     Failures:
         Raises ConfigError for missing files, invalid TOML, unknown keys,

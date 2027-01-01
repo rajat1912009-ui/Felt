@@ -1,7 +1,5 @@
 
 
-
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,6 +7,19 @@ from pathlib import Path
 
 from .config import DEFAULT_CONFIG_PATH, UrielConfig
 
+
+# ---------------------------------------------------------------------------
+# Canonical storage roots
+# ---------------------------------------------------------------------------
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+STORAGE_ROOT = PROJECT_ROOT / "tests"
+FEATURE_ROOT = PROJECT_ROOT / "features"
+
+
+# ---------------------------------------------------------------------------
+# Errors and models
+# ---------------------------------------------------------------------------
 
 class PathsError(RuntimeError):
     """A Uriel filesystem path could not be resolved or prepared safely."""
@@ -19,8 +30,9 @@ class UrielPaths:
     """
     Canonical filesystem layout for one Uriel installation.
 
-    All paths are absolute. Storage locations come from UrielConfig;
-    state_root is derived from the configured targets directory.
+    Uriel-managed runtime storage is contained beneath STORAGE_ROOT.
+    Feature definitions remain in the repository's features directory.
+    The Caelestia runtime configuration remains externally managed.
     """
 
     config_file: Path
@@ -39,71 +51,125 @@ class UrielPaths:
     default_workspace: str
 
 
+# ---------------------------------------------------------------------------
+# Path resolution
+# ---------------------------------------------------------------------------
+
 def resolve_paths(
     config: UrielConfig,
     *,
     config_path: str | Path = DEFAULT_CONFIG_PATH,
 ) -> UrielPaths:
     """
-    Resolve the validated configuration into canonical absolute paths.
+    Resolve Uriel storage beneath tests/ and features beneath the project root.
 
     Input:
-        config: Validated UrielConfig from core.config.load_config().
+        config: Validated UrielConfig.
         config_path: TOML configuration file location.
 
     Output:
-        Immutable UrielPaths containing all canonical Uriel locations.
+        Immutable UrielPaths containing absolute canonical paths.
 
     Failures:
-        Raises PathsError if a configured path cannot be resolved.
+        Raises PathsError if project storage or feature roots are unsafe.
 
     Side effects:
         None. Does not create directories or modify files.
     """
     try:
-        resolved_config = Path(config_path).expanduser().resolve(strict=False)
+        project_root = PROJECT_ROOT.resolve(strict=True)
 
-        upstream = Path(config.paths.upstream).expanduser().resolve(strict=False)
-        workspaces = Path(config.paths.workspaces).expanduser().resolve(strict=False)
-        features = Path(config.paths.features).expanduser().resolve(strict=False)
-        builds = Path(config.paths.builds).expanduser().resolve(strict=False)
-        targets = Path(config.paths.targets).expanduser().resolve(strict=False)
+        storage_candidate = project_root / "tests"
 
-        shell_config = (
-            Path(config.runtime.shell_config)
+        if storage_candidate.is_symlink():
+            raise PathsError(
+                f"Uriel storage root must not be a symlink: {storage_candidate}"
+            )
+
+        storage_root = storage_candidate.resolve(strict=False)
+
+        try:
+            storage_root.relative_to(project_root)
+        except ValueError as exc:
+            raise PathsError(
+                f"Uriel storage root escapes the project: {storage_root}"
+            ) from exc
+
+        if storage_root.exists() and not storage_root.is_dir():
+            raise PathsError(
+                f"Uriel storage root is not a directory: {storage_root}"
+            )
+
+        feature_candidate = project_root / "features"
+
+        if feature_candidate.is_symlink():
+            raise PathsError(
+                f"Feature root must not be a symlink: {feature_candidate}"
+            )
+
+        feature_root = feature_candidate.resolve(strict=False)
+
+        try:
+            feature_root.relative_to(project_root)
+        except ValueError as exc:
+            raise PathsError(
+                f"Feature root escapes the project: {feature_root}"
+            ) from exc
+
+        if feature_root.exists() and not feature_root.is_dir():
+            raise PathsError(
+                f"Feature root is not a directory: {feature_root}"
+            )
+
+        resolved_config = (
+            Path(config_path)
             .expanduser()
             .resolve(strict=False)
         )
 
-        state_root = targets.parent
+        state_root = storage_root / "state"
+        targets = state_root / "targets"
 
         return UrielPaths(
             config_file=resolved_config,
             config_dir=resolved_config.parent,
-            upstream=upstream,
-            workspaces=workspaces,
-            features=features,
-            builds=builds,
+            upstream=storage_root / "upstream" / "caelestia",
+            workspaces=storage_root / "workspaces",
+            features=feature_root,
+            builds=storage_root / "builds",
             state_root=state_root,
             targets=targets,
             upstream_manifest=state_root / "upstream.json",
-            shell_config=shell_config,
+            shell_config=(
+                Path(config.runtime.shell_config)
+                .expanduser()
+                .resolve(strict=False)
+            ),
             default_workspace=config.workspace.default,
         )
 
-    except (OSError, RuntimeError, ValueError) as exc:
-        raise PathsError(f"Could not resolve Uriel paths: {exc}") from exc
+    except PathsError:
+        raise
 
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise PathsError(
+            f"Could not resolve Uriel paths: {exc}"
+        ) from exc
+
+
+# ---------------------------------------------------------------------------
+# Workspace validation
+# ---------------------------------------------------------------------------
 
 def validate_workspace_name(name: str) -> str:
     """
-    Validate a workspace identifier before using it in a filesystem path.
+    Validate a workspace identifier before using it in filesystem paths.
 
     Input:
         name: Workspace identifier.
 
     Output:
-        The validated workspace identifier.
+        Validated workspace identifier.
 
     Failures:
         Raises PathsError for empty names, separators, or traversal names.
@@ -126,6 +192,7 @@ def validate_workspace_name(name: str) -> str:
 
     return name
 
+
 def workspace_paths(
     name: str | None = None,
     *,
@@ -134,22 +201,22 @@ def workspace_paths(
     """
     Return canonical paths for one isolated workspace.
 
-    Build output is stored separately from the mutable source workspace.
-    This keeps the build cache intact when the workspace is rebuilt.
+    Build output is stored separately from mutable workspace source.
 
     Input:
         name: Workspace identifier, or None for the configured default.
         paths: Resolved UrielPaths instance.
 
     Output:
-        Workspace path mapping including the per-workspace build directory.
+        Mapping containing name, root, upstream, upstream_manifest,
+        workspace, state, plugins_state, and build_dir.
 
     Failures:
-        Raises PathsError for invalid names, symlinked targets,
-        non-directory targets, or paths escaping configured storage roots.
+        Raises PathsError for invalid names, symlinks, non-directories,
+        or paths escaping their designated storage roots.
 
     Side effects:
-        None.
+        None. Does not create directories.
     """
     workspace_name = validate_workspace_name(
         name if name is not None else paths.default_workspace
@@ -161,13 +228,13 @@ def workspace_paths(
         "build_dir": paths.builds / workspace_name,
     }
 
-    resolved: dict[str, Path] = {}
-
     allowed_roots = {
         "root": paths.workspaces,
         "state": paths.targets,
         "build_dir": paths.builds,
     }
+
+    resolved: dict[str, Path] = {}
 
     for label, candidate in candidates.items():
         if candidate.is_symlink():
@@ -180,36 +247,58 @@ def workspace_paths(
                 f"Workspace {label} path is not a directory: {candidate}"
             )
 
-        canonical = candidate.resolve(strict=False)
-
         try:
+            canonical = candidate.resolve(strict=False)
             canonical.relative_to(allowed_roots[label])
-        except ValueError as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             raise PathsError(
                 f"Workspace {label} path escapes its configured root: "
-                f"{canonical}"
+                f"{candidate}"
             ) from exc
 
         resolved[label] = canonical
 
     root = resolved["root"]
     state = resolved["state"]
+    workspace = root / "caelestia"
+
+    if workspace.is_symlink():
+        raise PathsError(
+            f"Workspace source path must not be a symlink: {workspace}"
+        )
+
+    if workspace.exists() and not workspace.is_dir():
+        raise PathsError(
+            f"Workspace source path is not a directory: {workspace}"
+        )
+
+    try:
+        workspace = workspace.resolve(strict=False)
+        workspace.relative_to(root)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise PathsError(
+            f"Workspace source path escapes its workspace root: {workspace}"
+        ) from exc
 
     return {
         "name": Path(workspace_name),
         "root": root,
         "upstream": paths.upstream,
         "upstream_manifest": paths.upstream_manifest,
-        "workspace": root / "caelestia",
+        "workspace": workspace,
         "state": state,
         "plugins_state": state / "plugins.json",
         "build_dir": resolved["build_dir"],
     }
 
 
+# ---------------------------------------------------------------------------
+# Storage preparation
+# ---------------------------------------------------------------------------
+
 def create_storage_directories(paths: UrielPaths) -> None:
     """
-    Create Uriel-managed storage directories.
+    Create Uriel-managed runtime storage directories beneath tests/.
 
     Input:
         paths: Resolved UrielPaths instance.
@@ -218,30 +307,39 @@ def create_storage_directories(paths: UrielPaths) -> None:
         None.
 
     Failures:
-        Raises PathsError if a path exists as a non-directory or cannot
-        be created.
+        Raises PathsError if a storage path is a symlink, non-directory,
+        or cannot be created.
 
     Side effects:
-        Creates storage directories. Upstream acquisition owns creation
-        of the actual upstream checkout.
+        Creates runtime storage directories.
+        Does not create feature directories, upstream checkout,
+        or modify runtime configuration.
     """
     directories = (
+        STORAGE_ROOT,
         paths.upstream.parent,
         paths.workspaces,
-        paths.features,
         paths.builds,
         paths.state_root,
         paths.targets,
     )
 
     for directory in directories:
+        if directory.is_symlink():
+            raise PathsError(
+                f"Storage directory must not be a symlink: {directory}"
+            )
+
         try:
             if directory.exists() and not directory.is_dir():
                 raise PathsError(
                     f"Storage path exists but is not a directory: {directory}"
                 )
 
-            directory.mkdir(parents=True, exist_ok=True)
+            directory.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
 
         except OSError as exc:
             raise PathsError(

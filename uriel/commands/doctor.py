@@ -218,6 +218,7 @@ def _discover_modules(package_root: Path) -> list[str]:
     )
 
 
+
 def _check_imports(results: list[CheckResult]) -> dict[str, object]:
     """Import each discovered Uriel module independently.
 
@@ -228,19 +229,14 @@ def _check_imports(results: list[CheckResult]) -> dict[str, object]:
         Mapping of successfully imported module names to module objects.
 
     Failures:
-        Individual import failures are recorded and do not stop later imports.
+        Package discovery failures are recorded and return an empty mapping.
+        Individual module import failures are recorded independently.
 
     Side effects:
         Imports Python modules and executes their module-level initialization.
     """
     try:
-        package = importlib.import_module("uriel")
-        package_file = getattr(package, "__file__", None)
-
-        if package_file is None:
-            raise DoctorError("The uriel package has no filesystem location.")
-
-        package_root = Path(package_file).resolve().parent
+        package_root = Path(__file__).resolve().parents[1]
         module_names = _discover_modules(package_root)
 
     except Exception as exc:
@@ -257,6 +253,7 @@ def _check_imports(results: list[CheckResult]) -> dict[str, object]:
     for module_name in module_names:
         try:
             imported[module_name] = importlib.import_module(module_name)
+
         except Exception as exc:
             _record(
                 results,
@@ -264,6 +261,7 @@ def _check_imports(results: list[CheckResult]) -> dict[str, object]:
                 "fail",
                 f"{type(exc).__name__}: {exc}",
             )
+
         else:
             _record(
                 results,
@@ -273,7 +271,6 @@ def _check_imports(results: list[CheckResult]) -> dict[str, object]:
             )
 
     return imported
-
 
 def _check_function_contracts(
     results: list[CheckResult],

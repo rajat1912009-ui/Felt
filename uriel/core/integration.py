@@ -1,5 +1,4 @@
 
-
 from __future__ import annotations
 
 import fcntl
@@ -7,6 +6,7 @@ import json
 import re
 import shutil
 import uuid
+import stat
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from typing import Iterator, Sequence
@@ -1028,6 +1028,56 @@ class IntegrationContext:
             finally:
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
+    
+def _read_ledger(self) -> tuple[dict, bool]:
+    """Read and validate the integration ledger.
+
+    Input:
+        None. Uses this context's configured ledger_path.
+
+    Output:
+        A tuple containing the validated ledger and whether the file existed.
+        A missing ledger returns an empty ledger and False.
+
+    Failures:
+        Raises IntegrationError for symlinks, non-regular files, filesystem
+        errors, malformed JSON, or unsupported ledger schemas.
+
+    Side effects:
+        Reads the ledger file only.
+    """
+    if self.ledger_path.is_symlink():
+        raise IntegrationError(
+            f"Integration ledger must not be a symlink: {self.ledger_path}"
+        )
+
+    try:
+        ledger_stat = self.ledger_path.lstat()
+    except FileNotFoundError:
+        return empty_ledger(), False
+    except OSError as exc:
+        raise IntegrationError(
+            f"Could not inspect integration ledger {self.ledger_path}: {exc}"
+        ) from exc
+
+    if not stat.S_ISREG(ledger_stat.st_mode):
+        raise IntegrationError(
+            f"Integration ledger is not a regular file: {self.ledger_path}"
+        )
+
+    try:
+        ledger_bytes = self.ledger_path.read_bytes()
+    except OSError as exc:
+        raise IntegrationError(
+            f"Could not read integration ledger {self.ledger_path}: {exc}"
+        ) from exc
+
+    try:
+        return decode_ledger(ledger_bytes), True
+    except LedgerError as exc:
+        raise IntegrationError(
+            f"Integration ledger is invalid at {self.ledger_path}: {exc}"
+        ) from exc
 
     # ------------------------------------------------------------------
     # Transaction engine (journaled atomic commit + rollback)

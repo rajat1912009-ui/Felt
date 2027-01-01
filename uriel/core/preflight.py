@@ -9,6 +9,7 @@ from pathlib import Path
 
 RUNTIME_PACKAGES = (
     "caelestia-cli",
+    "caelestia-lib",
     "quickshell-git",
     "glibc",
     "gcc-libs",

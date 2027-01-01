@@ -6,9 +6,7 @@ __pycache__/
 .pytest_cache/
 
 # Uriel runtime / workspaces / upstream clones
-tests/workspaces/
-tests/upstream/
-tests/arena/
+tests/
 state/
 build/
 
